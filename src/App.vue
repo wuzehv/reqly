@@ -26,6 +26,7 @@ import {
   Folder,
   FolderPlus,
   GripVertical,
+  List,
   Lock,
   Moon,
   Network,
@@ -152,6 +153,12 @@ const defaultWorkspace = () => {
 
 const workspace = reactive(defaultWorkspace());
 const ready = ref(false);
+const openRequestIds = ref([]);
+const visibleRequestIds = ref([]);
+const requestTabsElement = ref(null);
+const requestTabsAvailableWidth = ref(832);
+const requestTabMenuOpen = ref(false);
+const requestTabSearch = ref("");
 const activeTab = ref("params");
 const responseTab = ref("body");
 const response = ref(null);
@@ -375,8 +382,16 @@ function startAutomaticUpdateChecks() {
 
 function openSettings() {
   environmentMenuOpen.value = false;
+  requestTabMenuOpen.value = false;
   settingsEnvironmentId.value = workspace.activeEnvironmentId;
   settingsOpen.value = true;
+}
+
+function closeSettingsFromBackdrop(event) {
+  if (event.target !== event.currentTarget) return;
+  const panel = event.currentTarget.querySelector(".settings-panel");
+  if (!panel || event.clientX >= panel.getBoundingClientRect().left - 80) return;
+  settingsOpen.value = false;
 }
 
 function openUpdateSettings() {
@@ -624,13 +639,9 @@ function cacheRequestDetail(request) {
   requestDetails.delete(request.id);
   requestDetails.set(request.id, request);
   while (requestDetails.size > 50) {
-    const oldestId = requestDetails.keys().next().value;
-    if (oldestId === workspace.selectedRequestId) {
-      const selected = requestDetails.get(oldestId);
-      requestDetails.delete(oldestId);
-      requestDetails.set(oldestId, selected);
-      continue;
-    }
+    const protectedIds = new Set([request.id, workspace.selectedRequestId]);
+    const oldestId = [...requestDetails.keys()].find((id) => !protectedIds.has(id));
+    if (!oldestId) break;
     requestDetails.delete(oldestId);
   }
   return request;
@@ -652,6 +663,43 @@ const selectedRequest = computed(() =>
   requestDetails.get(workspace.selectedRequestId)
     || (selectedRequestLocation.value?.request?.params ? selectedRequestLocation.value.request : null),
 );
+const REQUEST_TAB_MIN_WIDTH = 120;
+const REQUEST_TAB_MAX_WIDTH = 270;
+const REQUEST_TAB_FIXED_WIDTH = 90;
+const requestTabTextWidthCache = new Map();
+let requestTabMeasureContext = null;
+
+function requestTabWidth(name) {
+  if (!requestTabTextWidthCache.has(name)) {
+    if (!requestTabMeasureContext && typeof document !== "undefined") {
+      requestTabMeasureContext = document.createElement("canvas").getContext("2d");
+      if (requestTabMeasureContext) requestTabMeasureContext.font = "600 12px system-ui, sans-serif";
+    }
+    const textWidth = requestTabMeasureContext?.measureText(name).width || name.length * 12;
+    requestTabTextWidthCache.set(name, Math.min(REQUEST_TAB_MAX_WIDTH, Math.max(REQUEST_TAB_MIN_WIDTH, Math.ceil(textWidth) + REQUEST_TAB_FIXED_WIDTH)));
+  }
+  return requestTabTextWidthCache.get(name);
+}
+
+function requestTabData(id) {
+  const request = requestDetails.get(id) || findRequestLocation(id)?.request;
+  const name = request?.name || "加载中…";
+  return {
+    id,
+    name,
+    method: request?.method || "",
+    archived: Boolean(request?.archived),
+    width: requestTabWidth(name),
+  };
+}
+const openRequestTabs = computed(() => openRequestIds.value.map(requestTabData));
+const visibleRequestTabs = computed(() => visibleRequestIds.value.map(requestTabData));
+const filteredOpenRequestTabs = computed(() => {
+  const query = requestTabSearch.value.trim().toLowerCase();
+  if (!query) return openRequestTabs.value;
+  return openRequestTabs.value.filter((tab) => `${tab.method} ${tab.name}`.toLowerCase().includes(query));
+});
+const hasWorkspaceRequests = computed(() => workspace.collections.some((collection) => collectionRequestCount(collection) > 0));
 const activeRequestBody = computed({
   get: () => selectedRequest.value ? requestBodyValue(selectedRequest.value) : "",
   set: (value) => {
@@ -1050,7 +1098,8 @@ async function removeSubgroup(collection, group) {
   if (!confirmed) return;
   const requestIds = actual.requests.map((request) => request.id);
   target.groups = target.groups.filter((item) => item.id !== actual.id);
-  if (requestIds.includes(workspace.selectedRequestId)) selectFirstRequest();
+  const nextOpenRequestId = removeOpenRequestTabs(requestIds);
+  if (requestIds.includes(workspace.selectedRequestId)) selectFirstRequest(nextOpenRequestId);
   requestIds.forEach((id) => {
     requestSessions.delete(id);
     requestDetails.delete(id);
@@ -1382,7 +1431,8 @@ async function removeCollection(collection) {
   const removedRequestIds = collectionRequests(collection).map((request) => request.id);
   const wasSelected = removedRequestIds.includes(workspace.selectedRequestId);
   workspace.collections = workspace.collections.filter((item) => item.id !== collection.id);
-  if (wasSelected) selectFirstRequest();
+  const nextOpenRequestId = removeOpenRequestTabs(removedRequestIds);
+  if (wasSelected) selectFirstRequest(nextOpenRequestId);
   removedRequestIds.forEach((id) => {
     requestSessions.delete(id);
     requestDetails.delete(id);
@@ -1498,7 +1548,8 @@ async function removeRequest(group, request) {
   if (!confirmed) return;
   group.requests = group.requests.filter((item) => item.id !== request.id);
   group.requestCount = group.requests.length;
-  if (workspace.selectedRequestId === request.id) selectFirstRequest();
+  const nextOpenRequestId = removeOpenRequestTabs([request.id]);
+  if (workspace.selectedRequestId === request.id) selectFirstRequest(nextOpenRequestId);
   requestSessions.delete(request.id);
   requestDetails.delete(request.id);
 }
@@ -1571,13 +1622,128 @@ function togglePinRequest(group, request) {
   }
 }
 
-function selectFirstRequest() {
+function selectFirstRequest(preferredId = "") {
   const requests = workspace.collections.flatMap(collectionRequests);
-  changeSelectedRequest(requests.find((request) => !request.archived)?.id || requests[0]?.id || "");
+  changeSelectedRequest(preferredId || requests.find((request) => !request.archived)?.id || requests[0]?.id || "");
 }
 
 function selectRequest(request) {
   changeSelectedRequest(request.id);
+}
+
+const OPEN_REQUEST_LIMIT = 50;
+let requestTabsResizeObserver = null;
+
+function trimVisibleRequestTabs(protectedId = workspace.selectedRequestId) {
+  const totalWidth = () => visibleRequestIds.value.reduce((width, id) => width + requestTabData(id).width, 0);
+  while (visibleRequestIds.value.length > 1 && totalWidth() > requestTabsAvailableWidth.value) {
+    const oldestRemovableIndex = visibleRequestIds.value.findIndex((id) => id !== protectedId);
+    visibleRequestIds.value.splice(oldestRemovableIndex >= 0 ? oldestRemovableIndex : 0, 1);
+  }
+}
+
+function addVisibleRequestTab(id) {
+  if (!id || visibleRequestIds.value.includes(id)) return;
+  visibleRequestIds.value.push(id);
+  trimVisibleRequestTabs(id);
+}
+
+function addOpenRequestTab(id) {
+  if (!id) return;
+  if (!openRequestIds.value.includes(id)) {
+    openRequestIds.value.push(id);
+    if (openRequestIds.value.length > OPEN_REQUEST_LIMIT) {
+      const expiredIds = openRequestIds.value.splice(0, openRequestIds.value.length - OPEN_REQUEST_LIMIT);
+      const expired = new Set(expiredIds);
+      visibleRequestIds.value = visibleRequestIds.value.filter((requestId) => !expired.has(requestId));
+    }
+  }
+  addVisibleRequestTab(id);
+}
+
+function removeOpenRequestTabs(requestIds) {
+  const removed = new Set(requestIds);
+  const selectedIndex = openRequestIds.value.indexOf(workspace.selectedRequestId);
+  openRequestIds.value = openRequestIds.value.filter((id) => !removed.has(id));
+  visibleRequestIds.value = visibleRequestIds.value.filter((id) => !removed.has(id));
+  return openRequestIds.value[Math.min(Math.max(0, selectedIndex), openRequestIds.value.length - 1)] || "";
+}
+
+function toggleRequestTabMenu() {
+  requestTabMenuOpen.value = !requestTabMenuOpen.value;
+  if (requestTabMenuOpen.value) {
+    requestTabSearch.value = "";
+    nextTick(() => document.querySelector(".request-tab-search input")?.focus());
+  }
+}
+
+function selectManagedRequestTab(id) {
+  requestTabMenuOpen.value = false;
+  changeSelectedRequest(id);
+}
+
+function closeOtherRequestTabs(id = workspace.selectedRequestId) {
+  if (!id || !openRequestIds.value.includes(id)) return;
+  openRequestIds.value = [id];
+  visibleRequestIds.value = [id];
+  requestTabMenuOpen.value = false;
+}
+
+function closeAllRequestTabs() {
+  openRequestIds.value = [];
+  visibleRequestIds.value = [];
+  requestTabMenuOpen.value = false;
+  requestTabSearch.value = "";
+  clearSelectedRequestView();
+}
+
+function updateRequestTabsAvailableWidth(width) {
+  const availableWidth = Math.max(1, Math.floor(width));
+  if (availableWidth === requestTabsAvailableWidth.value) return;
+  requestTabsAvailableWidth.value = availableWidth;
+  trimVisibleRequestTabs();
+}
+
+function clearSelectedRequestView() {
+  saveCurrentRequestSession();
+  requestSelectionVersion += 1;
+  workspace.selectedRequestId = "";
+  response.value = null;
+  errorMessage.value = "";
+  responseFullscreen.value = false;
+  batchResponseFullscreen.value = false;
+  batchResults.value = [];
+  selectedBatchResultId.value = "";
+  bodyFormatError.value = "";
+  requestTabMenuOpen.value = false;
+}
+
+async function closeRequestTab(id) {
+  const openIndex = openRequestIds.value.indexOf(id);
+  if (openIndex < 0) return;
+  const visibleIndex = visibleRequestIds.value.indexOf(id);
+  const wasSelected = workspace.selectedRequestId === id;
+  openRequestIds.value.splice(openIndex, 1);
+  if (visibleIndex >= 0) visibleRequestIds.value.splice(visibleIndex, 1);
+  if (!wasSelected) return;
+  const nextId = visibleRequestIds.value[Math.min(Math.max(0, visibleIndex), visibleRequestIds.value.length - 1)]
+    || openRequestIds.value[Math.min(Math.max(0, openIndex), openRequestIds.value.length - 1)]
+    || "";
+  if (nextId) await changeSelectedRequest(nextId);
+  else clearSelectedRequestView();
+}
+
+function switchRequestTab(offset) {
+  const ids = visibleRequestIds.value;
+  if (ids.length < 2) return;
+  const currentIndex = Math.max(0, ids.indexOf(workspace.selectedRequestId));
+  const nextIndex = (currentIndex + offset + ids.length) % ids.length;
+  changeSelectedRequest(ids[nextIndex]);
+}
+
+function switchRequestTabByIndex(index) {
+  const id = visibleRequestIds.value[index];
+  if (id) changeSelectedRequest(id);
 }
 
 function saveCurrentRequestSession() {
@@ -1599,11 +1765,19 @@ async function changeSelectedRequest(id) {
   scriptCollectionId.value = "";
   scriptTemplateManagerOpen.value = false;
   batchOpen.value = false;
-  if (id === workspace.selectedRequestId && selectedRequest.value) return;
+  if (!id) {
+    clearSelectedRequestView();
+    return;
+  }
+  if (id === workspace.selectedRequestId && selectedRequest.value) {
+    addOpenRequestTab(id);
+    return;
+  }
   await ensureRequestVisible(id);
   await loadRequestDetail(id);
   if (selectionVersion !== requestSelectionVersion) return;
   if (!findRequestLocation(id)) return;
+  addOpenRequestTab(id);
   saveCurrentRequestSession();
   batchResults.value = [];
   selectedBatchResultId.value = "";
@@ -3258,6 +3432,27 @@ watch(
   { deep: true },
 );
 
+watch(
+  () => workspace.selectedRequestId,
+  (id) => {
+    if (ready.value && id) addOpenRequestTab(id);
+  },
+);
+
+watch(requestTabsElement, (element, previousElement) => {
+  if (!requestTabsResizeObserver) return;
+  if (previousElement) requestTabsResizeObserver.unobserve(previousElement);
+  if (element) {
+    requestTabsResizeObserver.observe(element);
+    updateRequestTabsAvailableWidth(element.clientWidth);
+  }
+});
+
+watch(
+  () => visibleRequestTabs.value.map((tab) => `${tab.id}:${tab.name}`).join("\0"),
+  () => trimVisibleRequestTabs(),
+);
+
 watch(searchText, (value) => {
   if (!isTauri()) return;
   clearTimeout(requestSearchTimer);
@@ -3308,6 +3503,10 @@ watch(
 );
 
 function handleKeydown(event) {
+  if (event.key === "Escape" && requestTabMenuOpen.value) {
+    requestTabMenuOpen.value = false;
+    return;
+  }
   if (event.key === "Escape" && environmentMenuOpen.value) {
     environmentMenuOpen.value = false;
     return;
@@ -3328,12 +3527,20 @@ function handleKeydown(event) {
     batchResponseFullscreen.value = false;
     return;
   }
-  if (event.key === "Escape" && settingsOpen.value) {
-    settingsOpen.value = false;
-    return;
-  }
   if (event.key === "Escape" && batchOpen.value && !batchRunning.value) {
     batchOpen.value = false;
+    return;
+  }
+  const modifierKey = event.ctrlKey || event.metaKey;
+  const requestTabShortcutBlocked = confirmDialog.open || settingsOpen.value || batchOpen.value;
+  if (modifierKey && !requestTabShortcutBlocked && (event.key === "Tab" || event.key === "PageDown" || event.key === "PageUp")) {
+    event.preventDefault();
+    switchRequestTab(event.shiftKey || event.key === "PageUp" ? -1 : 1);
+    return;
+  }
+  if (modifierKey && !requestTabShortcutBlocked && !event.altKey && !event.shiftKey && /^[1-9]$/.test(event.key)) {
+    event.preventDefault();
+    switchRequestTabByIndex(Number(event.key) - 1);
     return;
   }
   if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
@@ -3348,6 +3555,14 @@ function handleKeydown(event) {
 
 onMounted(async () => {
   window.addEventListener("keydown", handleKeydown);
+  requestTabsResizeObserver = new ResizeObserver((entries) => {
+    const entry = entries[0];
+    if (entry) updateRequestTabsAvailableWidth(entry.contentRect.width);
+  });
+  if (requestTabsElement.value) {
+    requestTabsResizeObserver.observe(requestTabsElement.value);
+    updateRequestTabsAvailableWidth(requestTabsElement.value.clientWidth);
+  }
   startAutomaticUpdateChecks();
   void initializeUpdater();
   try {
@@ -3415,6 +3630,8 @@ onMounted(async () => {
     } else {
       Object.assign(workspace, normalizeWorkspace(saved));
     }
+    openRequestIds.value = workspace.selectedRequestId ? [workspace.selectedRequestId] : [];
+    visibleRequestIds.value = [...openRequestIds.value];
     if (isTauri()) {
       const status = await invoke("get_mcp_status");
       mcpRuntime.running = status.running;
@@ -3449,6 +3666,8 @@ onBeforeUnmount(() => {
   stopRequestDetailListener?.();
   stopMcpRequestListener?.();
   stopArtifactProgressListener?.();
+  requestTabsResizeObserver?.disconnect();
+  requestTabsResizeObserver = null;
   window.removeEventListener("keydown", handleKeydown);
   window.removeEventListener("focus", handleUpdateFocus);
   document.removeEventListener("visibilitychange", handleUpdateFocus);
@@ -3794,6 +4013,56 @@ onBeforeUnmount(() => {
 
       <main v-else-if="selectedRequest" class="request-workbench" :style="{ '--request-editor-height': `${workspace.appearance.requestEditorHeight || 430}px` }">
         <section class="request-editor">
+          <div class="request-document-tabbar">
+            <nav ref="requestTabsElement" class="request-document-tabs" role="tablist" aria-label="当前显示的接口">
+              <div
+                v-for="tab in visibleRequestTabs"
+                :key="tab.id"
+                :data-request-tab="tab.id"
+                class="request-document-tab"
+                :class="{ active: tab.id === workspace.selectedRequestId, archived: tab.archived }"
+                :style="{ width: `${tab.width}px` }"
+                role="tab"
+                :aria-selected="tab.id === workspace.selectedRequestId"
+                :tabindex="tab.id === workspace.selectedRequestId ? 0 : -1"
+                @click="changeSelectedRequest(tab.id)"
+                @keydown.enter.prevent="changeSelectedRequest(tab.id)"
+                @keydown.space.prevent="changeSelectedRequest(tab.id)"
+                @auxclick.middle.prevent="closeRequestTab(tab.id)"
+              >
+                <span class="request-document-method" :class="methodClass(tab.method)">{{ tab.method }}</span>
+                <span class="request-document-name" :title="tab.name">{{ tab.name }}</span>
+                <button class="request-document-close" :title="`关闭 ${tab.name}`" :aria-label="`关闭 ${tab.name}`" @click.stop="closeRequestTab(tab.id)"><X :size="13" /></button>
+              </div>
+            </nav>
+            <button v-if="requestTabMenuOpen" class="request-tab-menu-backdrop" aria-label="关闭 Tab 管理" @click="requestTabMenuOpen = false"></button>
+            <div class="request-tab-manager">
+              <button class="request-tab-manager-trigger" title="管理已打开接口" :aria-label="`管理已打开接口，共 ${openRequestTabs.length} 个`" :aria-expanded="requestTabMenuOpen" @click="toggleRequestTabMenu">
+                <List :size="15" />
+                <span>{{ openRequestTabs.length }}</span>
+                <ChevronDown :size="13" />
+              </button>
+              <div v-if="requestTabMenuOpen" class="request-tab-menu" role="menu">
+                <header><strong>已打开接口</strong><span>{{ openRequestTabs.length }}</span></header>
+                <label class="request-tab-search"><Search :size="14" /><input v-model="requestTabSearch" placeholder="搜索接口" /></label>
+                <div class="request-tab-menu-list">
+                  <div v-for="tab in filteredOpenRequestTabs" :key="tab.id" class="request-tab-menu-row" :class="{ active: tab.id === workspace.selectedRequestId }">
+                    <button class="request-tab-menu-select" role="menuitem" @click="selectManagedRequestTab(tab.id)">
+                      <span class="request-document-method" :class="methodClass(tab.method)">{{ tab.method }}</span>
+                      <span :title="tab.name">{{ tab.name }}</span>
+                      <Check v-if="tab.id === workspace.selectedRequestId" :size="14" />
+                    </button>
+                    <button class="request-tab-menu-close" :title="`关闭 ${tab.name}`" :aria-label="`关闭 ${tab.name}`" @click="closeRequestTab(tab.id)"><X :size="13" /></button>
+                  </div>
+                  <div v-if="!filteredOpenRequestTabs.length" class="request-tab-menu-empty">没有匹配的接口</div>
+                </div>
+                <footer>
+                  <button :disabled="openRequestTabs.length < 2" @click="closeOtherRequestTabs()">关闭其他</button>
+                  <button class="danger" @click="closeAllRequestTabs">关闭全部</button>
+                </footer>
+              </div>
+            </div>
+          </div>
           <div class="request-title-row">
             <label class="editable-title request-title-edit" title="点击修改接口名称">
               <Pencil :size="13" class="edit-indicator" />
@@ -3993,7 +4262,11 @@ onBeforeUnmount(() => {
         <ResponseViewer v-model:tab="responseTab" v-model:fullscreen="responseFullscreen" :response="response" :error-message="errorMessage" :theme="workspace.appearance.mode" @create-request-from-url="createTemporaryRequestFromUrl" @open-url="openResponseUrl" />
       </main>
 
-      <main v-else class="no-selection"><div class="empty-logo">R</div><strong>还没有请求</strong><span>从左侧分组创建请求</span></main>
+      <main v-else class="no-selection">
+        <div class="empty-logo">R</div>
+        <strong>{{ hasWorkspaceRequests ? "未打开接口" : "还没有请求" }}</strong>
+        <span>{{ hasWorkspaceRequests ? "从左侧选择接口打开" : "从左侧分组创建请求" }}</span>
+      </main>
     </div>
 
     <div v-if="batchOpen" class="batch-backdrop">
@@ -4095,7 +4368,7 @@ onBeforeUnmount(() => {
       </section>
     </div>
 
-    <div v-if="settingsOpen" class="modal-backdrop">
+    <div v-if="settingsOpen" class="modal-backdrop" @click="closeSettingsFromBackdrop">
       <div class="settings-resizer" title="拖动调整设置面板宽度" @pointerdown="startSettingsResize"></div>
       <section class="settings-panel" :style="{ width: `${workspace.appearance.settingsWidth || 520}px` }">
         <header><div><span class="eyebrow">WORKSPACE</span><h2>设置</h2></div><button class="icon-button" title="关闭" @click="settingsOpen = false"><X :size="19" /></button></header>
