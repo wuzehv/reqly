@@ -17,7 +17,9 @@ import {
   Maximize2,
   Minimize2,
   Plus,
+  ShieldAlert,
   Timer,
+  WifiOff,
 } from "@lucide/vue";
 import ResponseCodeViewer from "./ResponseCodeViewer.vue";
 
@@ -148,6 +150,111 @@ const displayedErrorMessage = computed(() => props.response
   ? props.errorMessage.replace(/^Post Script 执行失败[：:]\s*/, "")
   : props.errorMessage,
 );
+const requestErrorInsight = computed(() => {
+  const message = displayedErrorMessage.value;
+  if (/Pre Script|Pre-request|预请求脚本/i.test(message)) {
+    return {
+      icon: CircleX,
+      title: "请求前脚本执行失败",
+      summary: "请求尚未发出，Pre Script 在准备请求时发生了错误。",
+      hint: "可能原因：脚本语法错误、引用了不存在的环境变量、模板占位符未配置，或脚本中的嵌套请求失败。",
+    };
+  }
+  if (/请求头[^\n]*(?:无效|非法)|invalid header|failed to parse header/i.test(message)) {
+    return {
+      icon: CircleX,
+      title: "请求头配置无效",
+      summary: "请求尚未发出，客户端无法构建有效的 HTTP 请求头。",
+      hint: "可能原因：请求头名称包含非法字符、值中包含换行符，或环境变量替换后生成了无效内容。",
+    };
+  }
+  if (/读取文件失败|文件字段[^\n]*未选择文件|构建表单字段[^\n]*失败|failed to (?:open|read) (?:file|local)|no such file/i.test(message)) {
+    return {
+      icon: CircleX,
+      title: "本地文件不可用",
+      summary: "请求尚未发出，客户端无法读取请求体或表单引用的文件。",
+      hint: "可能原因：文件已移动或删除、路径无效、没有读取权限，或文件正被其他程序占用。",
+    };
+  }
+  if (/bad URL|invalid URL|URL rejected|URL[^\n]*(?:无效|格式)|unsupported protocol|URL using bad|missing required field: url|\[3\]/i.test(message)) {
+    return {
+      icon: CircleX,
+      title: "请求地址无效",
+      summary: "请求尚未发出，客户端无法解析当前 URL。",
+      hint: "可能原因：缺少 http/https 协议、地址包含非法字符、环境变量未替换，或 URL 为空。",
+    };
+  }
+  if (/could not resolve host|resolve host|name or service not known|nodename nor servname|DNS/i.test(message)) {
+    return {
+      icon: WifiOff,
+      title: "域名解析失败",
+      summary: "客户端无法把接口域名解析为可连接的网络地址。",
+      hint: "可能原因：域名拼写错误、DNS 服务异常、网络未连接、VPN 未启用，或代理/DNS 策略限制了该域名。",
+    };
+  }
+  if (/CRYPT_E_REVOCATION_OFFLINE|revocation[^\n]*(?:offline|unavailable)|吊销[^\n]*(?:离线|无法|失败)/i.test(message)) {
+    return {
+      icon: ShieldAlert,
+      title: "证书状态检查受阻",
+      summary: "Windows 无法连接证书吊销服务，因此中止了 TLS 安全连接。",
+      hint: "可能原因：系统代理、VPN、防火墙或受限网络阻止了 CRL/OCSP 访问。这通常不是接口服务返回的错误。",
+    };
+  }
+  if (/could not resolve proxy|unable to connect to proxy|proxy connect|proxy handshake|proxy[^\n]*(?:invalid|empty|authentication failed)|代理已启用[^\n]*地址为空|代理(?:连接|地址|认证)[^\n]*(?:失败|无效)/i.test(message)) {
+    return {
+      icon: WifiOff,
+      title: "代理连接失败",
+      summary: "请求未能通过当前代理建立网络连接。",
+      hint: "可能原因：Reqly 代理地址错误、系统代理不可用、代理服务未启动、代理认证失败，或代理无法访问目标地址。",
+    };
+  }
+  if (/SSL connect error|TLS[^\n]*(?:error|failed)|certificate[^\n]*(?:error|failed|invalid)/i.test(message)) {
+    return {
+      icon: ShieldAlert,
+      title: "TLS 安全连接失败",
+      summary: "客户端未能完成 HTTPS 证书校验或安全握手。",
+      hint: "可能原因：系统代理或 VPN 干扰 TLS、系统时间错误、证书过期或不受信任、服务器 TLS 配置异常。不要通过关闭证书验证来绕过此错误。",
+    };
+  }
+  if (/timed? out|timeout|operation timeout|请求超时|\[28\]/i.test(message)) {
+    return {
+      icon: WifiOff,
+      title: "请求连接超时",
+      summary: "客户端在限定时间内未能建立连接或完成网络传输。",
+      hint: "可能原因：目标服务响应过慢或不可达、网络质量较差、防火墙丢弃连接，或代理/VPN 链路异常。",
+    };
+  }
+  if (/connection refused|failed to connect|couldn'?t connect|could not connect|连接被拒绝|无法连接|\[7\]/i.test(message)) {
+    return {
+      icon: WifiOff,
+      title: "无法连接目标服务",
+      summary: "客户端找到了目标地址，但未能建立网络连接。",
+      hint: "可能原因：服务未启动、端口填写错误、防火墙阻止访问、目标仅允许内网连接，或代理/VPN 路由异常。",
+    };
+  }
+  if (/too many redirects|maximum redirects|redirect[^\n]*exceeded|重定向[^\n]*(?:过多|超限)|\[47\]/i.test(message)) {
+    return {
+      icon: CircleX,
+      title: "重定向次数过多",
+      summary: "请求在多个地址之间重复跳转，未能到达最终接口。",
+      hint: "可能原因：服务端重定向循环、HTTP/HTTPS 配置冲突、登录状态失效，或反向代理规则错误。",
+    };
+  }
+  if (/empty reply|recv failure|send failure|connection reset|broken pipe|unexpected eof|传输[^\n]*中断|连接被重置|\[(?:52|55|56)\]/i.test(message)) {
+    return {
+      icon: WifiOff,
+      title: "网络传输被中断",
+      summary: "连接已建立，但在发送请求或接收响应时意外断开。",
+      hint: "可能原因：服务端主动关闭连接、网络瞬断、代理/VPN 中断长连接，或请求体超过网关限制。",
+    };
+  }
+  return {
+    icon: CircleX,
+    title: "请求失败",
+    summary: "请求未能发出或未能取得任何响应。",
+    hint: "可能原因：请求地址或参数无效、网络不可用、服务未启动、代理/VPN 配置异常、Pre Script 执行失败，或本地请求资源不可用。",
+  };
+});
 const jsonHasContainers = computed(() =>
   parsedResponseJson.value.valid
     && parsedResponseJson.value.value !== null
@@ -314,7 +421,13 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleEscape));
     </div>
     <div v-if="scriptWarnings.length" class="pre-script-warning-state" :title="scriptWarnings.join('\n')"><AlertTriangle :size="14" /><strong>Pre Script 环境变量警告</strong><span>{{ scriptWarnings.join('；') }}</span></div>
     <div v-if="errorMessage && response" class="script-error-state"><CircleX :size="14" /><strong>Post Script 执行失败</strong><span>{{ displayedErrorMessage }}</span></div>
-    <div v-if="errorMessage && !response" class="error-state"><strong>请求失败</strong><span>{{ displayedErrorMessage }}</span></div>
+    <div v-if="errorMessage && !response" class="error-state">
+      <component :is="requestErrorInsight.icon" class="error-state-icon" :size="30" />
+      <strong>{{ requestErrorInsight.title }}</strong>
+      <span class="error-state-summary">{{ requestErrorInsight.summary }}</span>
+      <p v-if="requestErrorInsight.hint" class="error-state-hint">{{ requestErrorInsight.hint }}</p>
+      <code class="error-state-details">{{ displayedErrorMessage }}</code>
+    </div>
     <template v-else-if="response">
       <div v-if="activeTab === 'body' && responseFormat === 'json' && parsedResponseJson.valid" class="response-json-tree">
         <div v-for="row in jsonRows" :key="row.id" class="json-tree-row" :style="{ paddingLeft: `${12 + row.depth * 18}px` }">

@@ -20,6 +20,7 @@ import {
   Copy,
   CopyPlus,
   Download,
+  Ellipsis,
   FileJson,
   FileInput,
   FileUp,
@@ -65,6 +66,9 @@ const defaultPreScript = "// 发送集合内的请求前运行\n// pm.environmen
 const defaultPreScriptTemplate = "// 使用无引号占位符，分组可将其绑定到环境变量或固定值";
 const defaultPostScript = "// 收到响应后运行\n// if (pm.response.code === 401) { /* 刷新凭证 */ }";
 const legacyBatchData = "[\n  {\n    \"id\": 1\n  },\n  {\n    \"id\": 2\n  }\n]";
+const SIDEBAR_MIN_WIDTH = 220;
+const SIDEBAR_COMPACT_WIDTH = 340;
+const SIDEBAR_HIDE_COUNT_WIDTH = 400;
 const themeColors = ["#d65f35", "#3276c3", "#27805f", "#7654b5", "#b94b68"];
 const commonRequestHeaders = [
   "Accept",
@@ -152,6 +156,8 @@ const defaultWorkspace = () => {
 };
 
 const workspace = reactive(defaultWorkspace());
+const sidebarCompact = computed(() => (workspace.appearance.sidebarWidth || 252) < SIDEBAR_COMPACT_WIDTH);
+const sidebarHideCounts = computed(() => (workspace.appearance.sidebarWidth || 252) < SIDEBAR_HIDE_COUNT_WIDTH);
 const ready = ref(false);
 const openRequestIds = ref([]);
 const visibleRequestIds = ref([]);
@@ -197,6 +203,7 @@ const batchResponseFullscreen = ref(false);
 const batchProgress = reactive({ current: 0, total: 0 });
 const batchDialogSize = reactive({ width: 0, height: 0 });
 const editingCollectionId = ref("");
+const sidebarActionMenuKey = ref("");
 const draggedRequest = ref(null);
 const requestDropTarget = reactive({ id: "", position: "" });
 const scriptCollectionId = ref("");
@@ -361,6 +368,7 @@ async function checkForUpdates(silent = false) {
 }
 
 const UPDATE_CHECK_INTERVAL = 4 * 60 * 60 * 1000;
+const SETTINGS_BACKDROP_SAFE_WIDTH = 160;
 const UPDATE_FOCUS_THROTTLE = 15 * 60 * 1000;
 
 async function automaticallyCheckForUpdates(force = false) {
@@ -390,8 +398,22 @@ function openSettings() {
 function closeSettingsFromBackdrop(event) {
   if (event.target !== event.currentTarget) return;
   const panel = event.currentTarget.querySelector(".settings-panel");
-  if (!panel || event.clientX >= panel.getBoundingClientRect().left - 80) return;
+  if (!panel || event.clientX >= panel.getBoundingClientRect().left - SETTINGS_BACKDROP_SAFE_WIDTH) return;
   settingsOpen.value = false;
+}
+
+function sidebarMenuOpen(type, id) {
+  return sidebarActionMenuKey.value === `${type}:${id}`;
+}
+
+function toggleSidebarMenu(event, type, id) {
+  event.stopPropagation();
+  const key = `${type}:${id}`;
+  sidebarActionMenuKey.value = sidebarActionMenuKey.value === key ? "" : key;
+}
+
+function closeSidebarMenu() {
+  sidebarActionMenuKey.value = "";
 }
 
 function openUpdateSettings() {
@@ -1936,7 +1958,7 @@ function normalizeWorkspace(saved) {
   saved.mcp.port ||= 3765;
   saved.appearance ||= { mode: "light", accent: themeColors[0] };
   saved.appearance.mode ||= "light";
-  saved.appearance.sidebarWidth ||= 252;
+  saved.appearance.sidebarWidth = Math.max(SIDEBAR_MIN_WIDTH, saved.appearance.sidebarWidth || 252);
   saved.appearance.requestEditorHeight ||= 430;
   saved.appearance.consoleHeight ||= 300;
   saved.appearance.settingsWidth ||= 520;
@@ -2485,7 +2507,7 @@ async function importArtifactFile(event) {
 
 function resizeSidebar(event) {
   if (!resizingSidebar.value) return;
-  workspace.appearance.sidebarWidth = Math.min(520, Math.max(190, event.clientX));
+  workspace.appearance.sidebarWidth = Math.min(520, Math.max(SIDEBAR_MIN_WIDTH, event.clientX));
 }
 
 function stopSidebarResize() {
@@ -3432,6 +3454,8 @@ watch(
   { deep: true },
 );
 
+watch(sidebarCompact, closeSidebarMenu);
+
 watch(
   () => workspace.selectedRequestId,
   (id) => {
@@ -3503,6 +3527,10 @@ watch(
 );
 
 function handleKeydown(event) {
+  if (event.key === "Escape" && sidebarActionMenuKey.value) {
+    closeSidebarMenu();
+    return;
+  }
   if (event.key === "Escape" && requestTabMenuOpen.value) {
     requestTabMenuOpen.value = false;
     return;
@@ -3736,7 +3764,8 @@ onBeforeUnmount(() => {
     <div v-if="noticeMessage" class="app-notice" :class="{ 'with-update': updateNoticeVisible }"><AlertTriangle :size="16" /><span>{{ noticeMessage }}</span></div>
 
     <div class="workspace-layout" :style="{ '--sidebar-width': `${workspace.appearance.sidebarWidth || 252}px` }">
-      <aside class="sidebar">
+      <aside class="sidebar" :class="{ 'sidebar-compact': sidebarCompact, 'sidebar-hide-counts': sidebarHideCounts }">
+        <button v-if="sidebarActionMenuKey" class="sidebar-action-menu-backdrop" aria-label="关闭操作菜单" @click="closeSidebarMenu"></button>
         <div class="sidebar-heading">
           <div class="sidebar-heading-title"><span class="eyebrow">WORKSPACE</span><strong>接口集合</strong></div>
           <div class="sidebar-heading-actions">
@@ -3778,13 +3807,24 @@ onBeforeUnmount(() => {
                 <span v-else class="collection-name"><span v-for="(part, index) in sidebarNameParts(collection.name)" :key="index" :class="{ 'sidebar-caps': isSidebarCapsPart(part) }">{{ part }}</span></span>
                 <span v-if="isGeneratedCollection(collection)" class="generated-collection-mark" title="自动生成的接口分组" aria-label="自动生成的接口分组"><Sparkles :size="13" /></span>
               </div>
-              <span class="count">{{ collectionRequestCount(collection) }}</span>
-              <button class="row-action" title="重命名集合" @click="beginRenameCollection(collection)"><Pencil :size="13" /></button>
-              <button class="row-action" title="集合脚本" @click="openCollectionScript(collection)"><Code2 :size="14" /></button>
-              <button class="row-action" title="添加二级分组" @click="addSubgroup(collection)"><FolderPlus :size="14" /></button>
-              <button class="row-action" title="添加请求" @click="addRequest(collection)"><Plus :size="15" /></button>
-              <button class="row-action" title="导出分组" @click="exportCollection(collection)"><Download :size="13" /></button>
-              <button class="row-action danger" title="删除集合" @click="removeCollection(collection)"><Trash2 :size="14" /></button>
+              <span class="count sidebar-item-count">{{ collectionRequestCount(collection) }}</span>
+              <span class="sidebar-direct-actions">
+                <button class="row-action" title="重命名集合" @click="beginRenameCollection(collection)"><Pencil :size="13" /></button>
+                <button class="row-action" title="集合脚本" @click="openCollectionScript(collection)"><Code2 :size="14" /></button>
+                <button class="row-action" title="添加二级分组" @click="addSubgroup(collection)"><FolderPlus :size="14" /></button>
+                <button class="row-action" title="添加请求" @click="addRequest(collection)"><Plus :size="15" /></button>
+                <button class="row-action" title="导出分组" @click="exportCollection(collection)"><Download :size="13" /></button>
+                <button class="row-action danger" title="删除集合" @click="removeCollection(collection)"><Trash2 :size="14" /></button>
+              </span>
+              <button class="row-action sidebar-overflow" title="更多操作" :aria-expanded="sidebarMenuOpen('collection', collection.id)" @click="toggleSidebarMenu($event, 'collection', collection.id)"><Ellipsis :size="16" /></button>
+              <div v-if="sidebarMenuOpen('collection', collection.id)" class="sidebar-action-menu" @click.stop>
+                <button @click="beginRenameCollection(collection); closeSidebarMenu()"><Pencil :size="13" /><span>重命名集合</span></button>
+                <button @click="openCollectionScript(collection); closeSidebarMenu()"><Code2 :size="14" /><span>集合脚本</span></button>
+                <button @click="addSubgroup(collection); closeSidebarMenu()"><FolderPlus :size="14" /><span>添加二级分组</span></button>
+                <button @click="addRequest(collection); closeSidebarMenu()"><Plus :size="15" /><span>添加请求</span></button>
+                <button @click="exportCollection(collection); closeSidebarMenu()"><Download :size="13" /><span>导出分组</span></button>
+                <button class="danger" @click="removeCollection(collection); closeSidebarMenu()"><Trash2 :size="14" /><span>删除集合</span></button>
+              </div>
             </div>
             <div v-if="collection.expanded" class="request-list">
               <div v-if="loadingRequestGroups.has(collection.id)" class="empty-group">正在加载接口…</div>
@@ -3811,6 +3851,13 @@ onBeforeUnmount(() => {
                   <span class="request-action" title="复制到当前分组" @click.stop="duplicateRequest(collection, request)"><CopyPlus :size="13" /></span>
                   <span class="request-action danger" title="删除请求" @click.stop="removeRequest(collection, request)"><X :size="13" /></span>
                 </span>
+                <button class="request-action request-overflow" title="更多操作" :aria-expanded="sidebarMenuOpen('request', request.id)" @click="toggleSidebarMenu($event, 'request', request.id)"><Ellipsis :size="15" /></button>
+                <div v-if="sidebarMenuOpen('request', request.id)" class="sidebar-action-menu request-action-menu" @click.stop>
+                  <button @click="togglePinRequest(collection, request); closeSidebarMenu()"><Pin :size="13" /><span>{{ request.pinned ? '取消置顶' : '置顶请求' }}</span></button>
+                  <button @click="archiveRequest(collection, request); closeSidebarMenu()"><Archive :size="13" /><span>归档请求</span></button>
+                  <button @click="duplicateRequest(collection, request); closeSidebarMenu()"><CopyPlus :size="13" /><span>复制到当前分组</span></button>
+                  <button class="danger" @click="removeRequest(collection, request); closeSidebarMenu()"><X :size="13" /><span>删除请求</span></button>
+                </div>
               </div>
               <div v-if="collection.requestsLoaded && !activeRequests(collection).length && !collection.groups.length" class="empty-group">暂无活跃请求</div>
               <div v-if="archivedRequests(collection).length" class="archive-section" :class="{ active: archivedRequests(collection).some((request) => request.id === workspace.selectedRequestId) }">
@@ -3838,6 +3885,11 @@ onBeforeUnmount(() => {
                       <span class="request-action" title="恢复请求" @click.stop="restoreRequest(collection, request)"><ArchiveRestore :size="13" /></span>
                       <span class="request-action danger" title="删除请求" @click.stop="removeRequest(collection, request)"><X :size="13" /></span>
                     </span>
+                    <button class="request-action request-overflow" title="更多操作" :aria-expanded="sidebarMenuOpen('request', request.id)" @click="toggleSidebarMenu($event, 'request', request.id)"><Ellipsis :size="15" /></button>
+                    <div v-if="sidebarMenuOpen('request', request.id)" class="sidebar-action-menu request-action-menu" @click.stop>
+                      <button @click="restoreRequest(collection, request); closeSidebarMenu()"><ArchiveRestore :size="13" /><span>恢复请求</span></button>
+                      <button class="danger" @click="removeRequest(collection, request); closeSidebarMenu()"><X :size="13" /><span>删除请求</span></button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -3854,11 +3906,20 @@ onBeforeUnmount(() => {
                     @keydown.enter.prevent="$event.currentTarget.blur()"
                   />
                   <span v-else class="collection-name"><span v-for="(part, index) in sidebarNameParts(group.name)" :key="index" :class="{ 'sidebar-caps': isSidebarCapsPart(part) }">{{ part }}</span></span>
-                  <span class="count">{{ group.requestCount || group.requests.length }}</span>
-                  <button class="row-action" title="重命名分组" @click="beginRenameCollection(group)"><Pencil :size="12" /></button>
-                  <button class="row-action" title="添加请求" @click="addRequest(group)"><Plus :size="14" /></button>
-                  <button class="row-action" title="导出二级分组" @click="exportSubgroup(group)"><Download :size="13" /></button>
-                  <button class="row-action danger" title="删除二级分组" @click="removeSubgroup(collection, group)"><Trash2 :size="13" /></button>
+                  <span class="count sidebar-item-count">{{ group.requestCount || group.requests.length }}</span>
+                  <span class="sidebar-direct-actions">
+                    <button class="row-action" title="重命名分组" @click="beginRenameCollection(group)"><Pencil :size="12" /></button>
+                    <button class="row-action" title="添加请求" @click="addRequest(group)"><Plus :size="14" /></button>
+                    <button class="row-action" title="导出二级分组" @click="exportSubgroup(group)"><Download :size="13" /></button>
+                    <button class="row-action danger" title="删除二级分组" @click="removeSubgroup(collection, group)"><Trash2 :size="13" /></button>
+                  </span>
+                  <button class="row-action sidebar-overflow" title="更多操作" :aria-expanded="sidebarMenuOpen('group', group.id)" @click="toggleSidebarMenu($event, 'group', group.id)"><Ellipsis :size="16" /></button>
+                  <div v-if="sidebarMenuOpen('group', group.id)" class="sidebar-action-menu" @click.stop>
+                    <button @click="beginRenameCollection(group); closeSidebarMenu()"><Pencil :size="12" /><span>重命名分组</span></button>
+                    <button @click="addRequest(group); closeSidebarMenu()"><Plus :size="14" /><span>添加请求</span></button>
+                    <button @click="exportSubgroup(group); closeSidebarMenu()"><Download :size="13" /><span>导出二级分组</span></button>
+                    <button class="danger" @click="removeSubgroup(collection, group); closeSidebarMenu()"><Trash2 :size="13" /><span>删除二级分组</span></button>
+                  </div>
                 </div>
                 <div v-if="group.expanded" class="subrequest-list">
                   <div v-if="loadingRequestGroups.has(group.id)" class="empty-group">正在加载接口…</div>
@@ -3885,6 +3946,13 @@ onBeforeUnmount(() => {
                       <span class="request-action" title="复制到当前分组" @click.stop="duplicateRequest(group, request)"><CopyPlus :size="13" /></span>
                       <span class="request-action danger" title="删除请求" @click.stop="removeRequest(group, request)"><X :size="13" /></span>
                     </span>
+                    <button class="request-action request-overflow" title="更多操作" :aria-expanded="sidebarMenuOpen('request', request.id)" @click="toggleSidebarMenu($event, 'request', request.id)"><Ellipsis :size="15" /></button>
+                    <div v-if="sidebarMenuOpen('request', request.id)" class="sidebar-action-menu request-action-menu" @click.stop>
+                      <button @click="togglePinRequest(group, request); closeSidebarMenu()"><Pin :size="13" /><span>{{ request.pinned ? '取消置顶' : '置顶请求' }}</span></button>
+                      <button @click="archiveRequest(group, request); closeSidebarMenu()"><Archive :size="13" /><span>归档请求</span></button>
+                      <button @click="duplicateRequest(group, request); closeSidebarMenu()"><CopyPlus :size="13" /><span>复制到当前分组</span></button>
+                      <button class="danger" @click="removeRequest(group, request); closeSidebarMenu()"><X :size="13" /><span>删除请求</span></button>
+                    </div>
                   </div>
                   <div v-if="group.requestsLoaded && !activeRequests(group).length" class="empty-group">暂无活跃请求</div>
                   <div v-if="archivedRequests(group).length" class="archive-section" :class="{ active: archivedRequests(group).some((request) => request.id === workspace.selectedRequestId) }">
@@ -3900,6 +3968,11 @@ onBeforeUnmount(() => {
                           <span class="request-action" title="恢复请求" @click.stop="restoreRequest(group, request)"><ArchiveRestore :size="13" /></span>
                           <span class="request-action danger" title="删除请求" @click.stop="removeRequest(group, request)"><X :size="13" /></span>
                         </span>
+                        <button class="request-action request-overflow" title="更多操作" :aria-expanded="sidebarMenuOpen('request', request.id)" @click="toggleSidebarMenu($event, 'request', request.id)"><Ellipsis :size="15" /></button>
+                        <div v-if="sidebarMenuOpen('request', request.id)" class="sidebar-action-menu request-action-menu" @click.stop>
+                          <button @click="restoreRequest(group, request); closeSidebarMenu()"><ArchiveRestore :size="13" /><span>恢复请求</span></button>
+                          <button class="danger" @click="removeRequest(group, request); closeSidebarMenu()"><X :size="13" /><span>删除请求</span></button>
+                        </div>
                       </div>
                     </div>
                   </div>
