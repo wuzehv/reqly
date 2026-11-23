@@ -169,6 +169,7 @@ const activeTab = ref("params");
 const responseTab = ref("body");
 const response = ref(null);
 const responseFullscreen = ref(false);
+const publicIpState = reactive({ loading: false, address: "", provider: "", error: "" });
 const sendingRequestIds = reactive(new Set());
 const sending = computed(() => sendingRequestIds.has(workspace.selectedRequestId));
 const saveState = ref("saved");
@@ -3167,6 +3168,25 @@ function formatError(error) {
   return String(error ?? "未知请求错误");
 }
 
+async function loadPublicIp() {
+  if (publicIpState.loading) return;
+  publicIpState.loading = true;
+  publicIpState.address = "";
+  publicIpState.provider = "";
+  publicIpState.error = "";
+  try {
+    if (!isTauri()) throw new Error("公网出口IP检测仅支持 Reqly 桌面端");
+    const result = await invoke("get_public_ip", { proxy: cloneData(workspace.proxy) });
+    publicIpState.address = result.address;
+    publicIpState.provider = result.provider;
+  } catch (error) {
+    publicIpState.error = "检测失败";
+    console.warn("公网出口IP检测失败", formatError(error));
+  } finally {
+    publicIpState.loading = false;
+  }
+}
+
 function showNotice(message) {
   noticeMessage.value = message;
   clearTimeout(noticeTimer);
@@ -4332,7 +4352,7 @@ onBeforeUnmount(() => {
 
         <div class="request-resizer" title="拖动调整请求与响应区域高度" @pointerdown="startRequestResize" @dblclick="workspace.appearance.requestEditorHeight = 430"></div>
 
-        <ResponseViewer v-model:tab="responseTab" v-model:fullscreen="responseFullscreen" :response="response" :error-message="errorMessage" :theme="workspace.appearance.mode" @create-request-from-url="createTemporaryRequestFromUrl" @open-url="openResponseUrl" />
+        <ResponseViewer v-model:tab="responseTab" v-model:fullscreen="responseFullscreen" :response="response" :error-message="errorMessage" :public-ip="publicIpState" :theme="workspace.appearance.mode" @load-public-ip="loadPublicIp" @create-request-from-url="createTemporaryRequestFromUrl" @open-url="openResponseUrl" />
       </main>
 
       <main v-else class="no-selection">
@@ -4425,9 +4445,11 @@ onBeforeUnmount(() => {
               class="batch-response-viewer"
               :response="selectedBatchResult.response"
               :error-message="selectedBatchResult.error"
+              :public-ip="publicIpState"
               :theme="workspace.appearance.mode"
               hide-status-and-duration
               empty-text="当前批次请求执行完成后，结果会显示在这里"
+              @load-public-ip="loadPublicIp"
               @create-request-from-url="createTemporaryRequestFromUrl"
               @open-url="openResponseUrl"
             />

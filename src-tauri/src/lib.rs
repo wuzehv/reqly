@@ -26,7 +26,7 @@ pub(crate) struct KeyValue {
     pub(crate) enabled: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProxyConfig {
     pub(crate) enabled: bool,
@@ -47,6 +47,8 @@ pub(crate) struct RequestInput {
     pub(crate) multipart: Vec<MultipartField>,
     #[serde(default)]
     pub(crate) cookie_scope: Option<String>,
+    #[serde(default)]
+    pub(crate) timeout_ms: Option<u64>,
     pub(crate) proxy: ProxyConfig,
 }
 
@@ -94,6 +96,14 @@ pub(crate) struct ConnectionInfo {
     effective_url: String,
     remote_address: Option<String>,
     local_address: Option<String>,
+    route: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicIpOutput {
+    address: String,
+    provider: String,
 }
 
 fn duration_ms(duration: Duration) -> f64 {
@@ -295,6 +305,7 @@ fn execute_request_blocking(
     cookie_path: Option<PathBuf>,
 ) -> Result<ResponseOutput, String> {
     let method = Method::from_bytes(input.method.as_bytes()).map_err(|error| error.to_string())?;
+    let uses_proxy = input.proxy.enabled;
     let cookie_lock = cookie_path.as_deref().map(cookie_jar_lock).transpose()?;
     let _cookie_guard = cookie_lock
         .as_deref()
@@ -302,6 +313,11 @@ fn execute_request_blocking(
         .transpose()?;
     let mut easy = Easy::new();
     easy.url(input.url.trim()).map_err(request_error)?;
+    if let Some(timeout_ms) = input.timeout_ms {
+        let timeout = Duration::from_millis(timeout_ms);
+        easy.connect_timeout(timeout).map_err(request_error)?;
+        easy.timeout(timeout).map_err(request_error)?;
+    }
     easy.follow_location(true).map_err(request_error)?;
     easy.max_redirections(10).map_err(request_error)?;
     easy.accept_encoding("").map_err(request_error)?;
@@ -311,7 +327,7 @@ fn execute_request_blocking(
         easy.cookie_jar(path).map_err(request_error)?;
     }
 
-    if input.proxy.enabled {
+    if uses_proxy {
         if input.proxy.url.trim().is_empty() {
             return Err("代理已启用，但代理地址为空".into());
         }
@@ -551,6 +567,11 @@ fn execute_request_blocking(
             effective_url,
             remote_address,
             local_address,
+            route: if uses_proxy {
+                "proxy".into()
+            } else {
+                "direct".into()
+            },
         },
     })
 }
@@ -564,6 +585,52 @@ async fn send_request(app: AppHandle, input: RequestInput) -> Result<ResponseOut
         .map(|scope| cookie_jar_path(&app, scope))
         .transpose()?;
     execute_request(input, cookie_path).await
+}
+
+#[tauri::command]
+async fn get_public_ip(proxy: ProxyConfig) -> Result<PublicIpOutput, String> {
+    const PROVIDERS: [(&str, &str); 4] = [
+        ("ifconfig.me", "https://ifconfig.me"),
+        ("ipify", "https://api.ipify.org"),
+        ("Amazon Check IP", "https://checkip.amazonaws.com"),
+        ("icanhazip", "https://icanhazip.com"),
+    ];
+    let mut failures = Vec::new();
+    for (provider, url) in PROVIDERS {
+        let input = RequestInput {
+            method: "GET".into(),
+            url: url.into(),
+            headers: vec![KeyValue {
+                key: "Accept".into(),
+                value: "text/plain".into(),
+                enabled: true,
+            }],
+            body: String::new(),
+            body_file_path: None,
+            multipart: Vec::new(),
+            cookie_scope: None,
+            timeout_ms: Some(4_000),
+            proxy: proxy.clone(),
+        };
+        match execute_request(input, None).await {
+            Ok(response) if (200..300).contains(&response.status) => {
+                let address = response.body.trim();
+                if address.parse::<IpAddr>().is_ok() {
+                    return Ok(PublicIpOutput {
+                        address: address.into(),
+                        provider: provider.into(),
+                    });
+                }
+                failures.push(format!("{provider}: 返回内容不是有效 IP"));
+            }
+            Ok(response) => failures.push(format!("{provider}: HTTP {}", response.status)),
+            Err(error) => failures.push(format!("{provider}: {error}")),
+        }
+    }
+    Err(format!(
+        "多个公网 IP 服务均不可用：{}",
+        failures.join("；")
+    ))
 }
 
 #[tauri::command]
@@ -624,6 +691,7 @@ pub fn run() {
             search_requests,
             save_request,
             send_request,
+            get_public_ip,
             clear_cookie_scope,
             configure_mcp,
             get_mcp_status,

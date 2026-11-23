@@ -445,6 +445,8 @@ input[type="checkbox"] { width: 13px; height: 13px; margin: 0 0 0 5px; accent-co
 .timing-connection > div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 14px; padding: 6px 0; font: 11px/1.5 var(--font-mono); }
 .timing-connection strong { color: #7b868e; font-weight: 500; }
 .timing-connection span { color: #48565f; overflow-wrap: anywhere; }
+.timing-connection .public-ip-loading { display: inline-flex; align-items: center; gap: 6px; }
+.public-ip-loading .spinner { width: 11px; height: 11px; border-width: 1.5px; }
 .timing-unavailable { margin-top: 20px; color: #7f8a91; font-size: 12px; }
 @container (max-width: 600px) {
   .timing-summary { grid-template-columns: 1fr; gap: 10px; }

@@ -26,13 +26,14 @@ import ResponseCodeViewer from "./ResponseCodeViewer.vue";
 const props = defineProps({
   response: { type: Object, default: null },
   errorMessage: { type: String, default: "" },
+  publicIp: { type: Object, default: () => ({ loading: false, address: "", provider: "", error: "" }) },
   tab: { type: String, default: "body" },
   fullscreen: { type: Boolean, default: false },
   emptyText: { type: String, default: "发送请求后，结果会显示在这里" },
   theme: { type: String, default: "light" },
   hideStatusAndDuration: { type: Boolean, default: false },
 });
-const emit = defineEmits(["update:tab", "update:fullscreen", "create-request-from-url", "open-url"]);
+const emit = defineEmits(["update:tab", "update:fullscreen", "load-public-ip", "create-request-from-url", "open-url"]);
 const copied = ref(false);
 const collapsedJsonPaths = reactive({});
 const urlMenu = reactive({ open: false, url: "", top: 0, left: 0 });
@@ -40,7 +41,10 @@ const responseUrlPattern = /https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)}\]]/g;
 
 const activeTab = computed({
   get: () => props.tab,
-  set: (value) => emit("update:tab", value),
+  set: (value) => {
+    emit("update:tab", value);
+    if (value === "timing" && props.response) emit("load-public-ip");
+  },
 });
 const isFullscreen = computed({
   get: () => props.fullscreen,
@@ -142,6 +146,8 @@ const connectionDetails = computed(() => {
   if (!connection) return [];
   return [
     ["最终地址", connection.effectiveUrl],
+    ["连接方式", connection.route === "proxy" ? "代理" : connection.route === "direct" ? "直连" : "未知"],
+    ["公网出口IP", props.publicIp.address || props.publicIp.error || "尚未检测"],
     ["远端地址", connection.remoteAddress],
     ["本地地址", connection.localAddress],
   ].filter(([, value]) => value);
@@ -458,7 +464,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleEscape));
         <div v-else class="timing-unavailable">当前运行模式无法读取底层网络阶段耗时。</div>
         <div v-if="connectionDetails.length" class="timing-connection">
           <h3>连接信息</h3>
-          <div v-for="([label, value]) in connectionDetails" :key="label"><strong>{{ label }}</strong><span>{{ value }}</span></div>
+           <div v-for="([label, value]) in connectionDetails" :key="label">
+             <strong>{{ label }}</strong>
+             <span v-if="label === '公网出口IP' && publicIp.loading" class="public-ip-loading"><i class="spinner"></i>检测中</span>
+             <span v-else>{{ value }}</span>
+           </div>
         </div>
       </div>
       <div v-else-if="activeTab === 'request-headers'" class="response-headers"><div v-for="([key, value], index) in requestHeaders" :key="`${key}-${index}`"><strong>{{ key }}</strong><span>{{ value }}</span></div></div>
