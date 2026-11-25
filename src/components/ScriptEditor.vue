@@ -1,6 +1,6 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Braces, Minimize2, Quote, Undo2 } from "@lucide/vue";
+import { Braces, Minimize2, Slash, Undo2 } from "@lucide/vue";
 import beautify from "js-beautify";
 import { autocompletion, snippetCompletion } from "@codemirror/autocomplete";
 import { HighlightStyle, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
@@ -78,7 +78,7 @@ function escapeSelection() {
   const from = selection.empty ? 0 : selection.from;
   const to = selection.empty ? view.state.doc.length : selection.to;
   const source = view.state.sliceDoc(from, to);
-  const escaped = JSON.stringify(source).slice(1, -1);
+  const escaped = source.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
   if (escaped === source) return;
   const nextSelection = selection.empty
     ? { anchor: Math.min(selection.head, escaped.length) }
@@ -91,18 +91,7 @@ function escapeSelection() {
 }
 
 function unescapeText(source) {
-  const characters = {
-    '"': '"',
-    "\\": "\\",
-    "/": "/",
-    b: "\b",
-    f: "\f",
-    n: "\n",
-    r: "\r",
-    t: "\t",
-  };
-  return source.replace(/\\u([0-9a-fA-F]{4})|\\(["\\/bfnrt])/g, (_match, unicode, character) =>
-    unicode ? String.fromCharCode(Number.parseInt(unicode, 16)) : characters[character]);
+  return source.replace(/\\(["\\])/g, "$1");
 }
 
 function unescapeSelection() {
@@ -378,7 +367,7 @@ onBeforeUnmount(() => view?.destroy());
       <button class="format-button" :title="language === 'json' ? '格式化 JSON' : '格式化 JavaScript'" @click="formatCode"><Braces :size="14" />格式化</button>
       <template v-if="language === 'json'">
         <button class="format-button" title="压缩为单行 JSON" @click="minifyJson"><Minimize2 :size="14" />压缩</button>
-        <button class="format-button" :title="hasSelection ? '转义选中的文本' : '转义全部内容'" @click="escapeSelection"><Quote :size="14" />转义</button>
+        <button class="format-button" :title="hasSelection ? '转义选中的文本' : '转义全部内容'" @click="escapeSelection"><Slash class="escape-slash-icon" :size="14" />转义</button>
         <button class="format-button" title="取消选区转义；没有选区时处理全部内容" @click="unescapeSelection"><Undo2 :size="14" />取消转义</button>
       </template>
     </div>
