@@ -107,6 +107,8 @@ const mcpTools = [
   { name: "reqly_list_collections", description: "列出集合、子分组和请求" },
   { name: "reqly_list_environments", description: "列出环境和当前环境" },
   { name: "reqly_list_environment_variables", description: "列出环境中的公开变量" },
+  { name: "reqly_create_environment_variable", description: "新增公开或隐私环境变量" },
+  { name: "reqly_update_environment_variable", description: "修改公开环境变量" },
   { name: "reqly_switch_environment", description: "切换工作区当前环境" },
   { name: "reqly_create_collection", description: "创建一级集合" },
   { name: "reqly_create_subgroup", description: "创建二级分组" },
@@ -272,6 +274,7 @@ let importProgressTimer;
 const requestSaveTimers = new Map();
 let stopWorkspaceListener;
 let stopRequestDetailListener;
+let stopRequestDeletedListener;
 let stopMcpRequestListener;
 let stopArtifactProgressListener;
 let mcpRequestQueue = Promise.resolve();
@@ -1452,14 +1455,12 @@ async function removeCollection(collection) {
   });
   if (!confirmed) return;
   const removedRequestIds = collectionRequests(collection).map((request) => request.id);
-  const wasSelected = removedRequestIds.includes(workspace.selectedRequestId);
   workspace.collections = workspace.collections.filter((item) => item.id !== collection.id);
-  const nextOpenRequestId = removeOpenRequestTabs(removedRequestIds);
-  if (wasSelected) selectFirstRequest(nextOpenRequestId);
-  removedRequestIds.forEach((id) => {
-    requestSessions.delete(id);
-    requestDetails.delete(id);
-  });
+  const { wasSelected, nextOpenRequestId } = purgeDeletedRequestState(removedRequestIds);
+  if (wasSelected) {
+    clearSelectedRequestView(false);
+    selectFirstRequest(nextOpenRequestId);
+  }
 }
 
 async function addRequest(group) {
@@ -1571,10 +1572,11 @@ async function removeRequest(group, request) {
   if (!confirmed) return;
   group.requests = group.requests.filter((item) => item.id !== request.id);
   group.requestCount = group.requests.length;
-  const nextOpenRequestId = removeOpenRequestTabs([request.id]);
-  if (workspace.selectedRequestId === request.id) selectFirstRequest(nextOpenRequestId);
-  requestSessions.delete(request.id);
-  requestDetails.delete(request.id);
+  const { wasSelected, nextOpenRequestId } = purgeDeletedRequestState([request.id]);
+  if (wasSelected) {
+    clearSelectedRequestView(false);
+    selectFirstRequest(nextOpenRequestId);
+  }
 }
 
 function startRequestDrag(event, group, request) {
@@ -1692,6 +1694,25 @@ function removeOpenRequestTabs(requestIds) {
   return openRequestIds.value[Math.min(Math.max(0, selectedIndex), openRequestIds.value.length - 1)] || "";
 }
 
+function purgeDeletedRequestState(requestIds) {
+  const removed = new Set(requestIds.filter(Boolean));
+  const wasSelected = removed.has(workspace.selectedRequestId);
+  const nextOpenRequestId = removeOpenRequestTabs([...removed]);
+  for (const id of removed) {
+    requestSessions.delete(id);
+    requestDetails.delete(id);
+    sendingRequestIds.delete(id);
+    const timer = requestSaveTimers.get(id);
+    if (timer) clearTimeout(timer);
+    requestSaveTimers.delete(id);
+  }
+  if (!openRequestIds.value.length) {
+    requestTabMenuOpen.value = false;
+    requestTabSearch.value = "";
+  }
+  return { wasSelected, nextOpenRequestId };
+}
+
 function toggleRequestTabMenu() {
   requestTabMenuOpen.value = !requestTabMenuOpen.value;
   if (requestTabMenuOpen.value) {
@@ -1727,8 +1748,8 @@ function updateRequestTabsAvailableWidth(width) {
   trimVisibleRequestTabs();
 }
 
-function clearSelectedRequestView() {
-  saveCurrentRequestSession();
+function clearSelectedRequestView(saveSession = true) {
+  if (saveSession) saveCurrentRequestSession();
   requestSelectionVersion += 1;
   workspace.selectedRequestId = "";
   response.value = null;
@@ -1796,10 +1817,14 @@ async function changeSelectedRequest(id) {
     addOpenRequestTab(id);
     return;
   }
-  await ensureRequestVisible(id);
-  await loadRequestDetail(id);
+  const location = await ensureRequestVisible(id);
+  const request = await loadRequestDetail(id);
   if (selectionVersion !== requestSelectionVersion) return;
-  if (!findRequestLocation(id)) return;
+  if (!location || !request || !findRequestLocation(id)) {
+    const { wasSelected } = purgeDeletedRequestState([id]);
+    if (wasSelected) clearSelectedRequestView(false);
+    return;
+  }
   addOpenRequestTab(id);
   saveCurrentRequestSession();
   batchResults.value = [];
@@ -3656,6 +3681,15 @@ onMounted(async () => {
         if (location) Object.assign(location.request, requestSummary(request));
         showNotice(`已同步 MCP 接口变更：${request.name}`);
       });
+      stopRequestDeletedListener = await listen("request-deleted", (event) => {
+        const requestId = event.payload?.requestId;
+        if (!requestId) return;
+        const { wasSelected, nextOpenRequestId } = purgeDeletedRequestState([requestId]);
+        if (!wasSelected) return;
+        clearSelectedRequestView(false);
+        const nextRequestId = event.payload?.nextRequestId || nextOpenRequestId;
+        if (nextRequestId) void changeSelectedRequest(nextRequestId);
+      });
     }
     let saved = isTauri()
       ? await invoke("load_workspace")
@@ -3712,6 +3746,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   stopWorkspaceListener?.();
   stopRequestDetailListener?.();
+  stopRequestDeletedListener?.();
   stopMcpRequestListener?.();
   stopArtifactProgressListener?.();
   requestTabsResizeObserver?.disconnect();

@@ -1,6 +1,6 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Braces } from "@lucide/vue";
+import { Braces, Minimize2, Quote, Undo2 } from "@lucide/vue";
 import beautify from "js-beautify";
 import { autocompletion, snippetCompletion } from "@codemirror/autocomplete";
 import { HighlightStyle, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
@@ -22,6 +22,7 @@ const props = defineProps({
 });
 const emit = defineEmits(["update:modelValue"]);
 const host = ref(null);
+const hasSelection = ref(false);
 let view;
 
 function formatCode() {
@@ -49,6 +50,75 @@ function formatCode() {
   view.dispatch({
     changes: { from: 0, to: view.state.doc.length, insert: formatted },
     selection: { anchor: cursor },
+  });
+  view.focus();
+}
+
+function minifyJson() {
+  if (!view || props.language !== "json") return;
+  const source = view.state.doc.toString();
+  let minified;
+  try {
+    minified = JSON.stringify(JSON.parse(source));
+  } catch {
+    return;
+  }
+  if (minified === source) return;
+  const cursor = Math.min(view.state.selection.main.head, minified.length);
+  view.dispatch({
+    changes: { from: 0, to: view.state.doc.length, insert: minified },
+    selection: { anchor: cursor },
+  });
+  view.focus();
+}
+
+function escapeSelection() {
+  if (!view || props.language !== "json") return;
+  const selection = view.state.selection.main;
+  const from = selection.empty ? 0 : selection.from;
+  const to = selection.empty ? view.state.doc.length : selection.to;
+  const source = view.state.sliceDoc(from, to);
+  const escaped = JSON.stringify(source).slice(1, -1);
+  if (escaped === source) return;
+  const nextSelection = selection.empty
+    ? { anchor: Math.min(selection.head, escaped.length) }
+    : { anchor: from, head: from + escaped.length };
+  view.dispatch({
+    changes: { from, to, insert: escaped },
+    selection: nextSelection,
+  });
+  view.focus();
+}
+
+function unescapeText(source) {
+  const characters = {
+    '"': '"',
+    "\\": "\\",
+    "/": "/",
+    b: "\b",
+    f: "\f",
+    n: "\n",
+    r: "\r",
+    t: "\t",
+  };
+  return source.replace(/\\u([0-9a-fA-F]{4})|\\(["\\/bfnrt])/g, (_match, unicode, character) =>
+    unicode ? String.fromCharCode(Number.parseInt(unicode, 16)) : characters[character]);
+}
+
+function unescapeSelection() {
+  if (!view || props.language !== "json") return;
+  const selection = view.state.selection.main;
+  const from = selection.empty ? 0 : selection.from;
+  const to = selection.empty ? view.state.doc.length : selection.to;
+  const source = view.state.sliceDoc(from, to);
+  const unescaped = unescapeText(source);
+  if (unescaped === source) return;
+  const nextSelection = selection.empty
+    ? { anchor: Math.min(selection.head, unescaped.length) }
+    : { anchor: from, head: from + unescaped.length };
+  view.dispatch({
+    changes: { from, to, insert: unescaped },
+    selection: nextSelection,
   });
   view.focus();
 }
@@ -272,6 +342,7 @@ onMounted(() => {
           : []),
         EditorView.lineWrapping,
         EditorView.updateListener.of((update) => {
+          hasSelection.value = !update.state.selection.main.empty;
           if (update.docChanged) emit("update:modelValue", update.state.doc.toString());
         }),
         EditorView.theme({
@@ -305,6 +376,11 @@ onBeforeUnmount(() => view?.destroy());
   <div class="script-editor-shell">
     <div v-if="showToolbar" class="script-editor-toolbar">
       <button class="format-button" :title="language === 'json' ? '格式化 JSON' : '格式化 JavaScript'" @click="formatCode"><Braces :size="14" />格式化</button>
+      <template v-if="language === 'json'">
+        <button class="format-button" title="压缩为单行 JSON" @click="minifyJson"><Minimize2 :size="14" />压缩</button>
+        <button class="format-button" :title="hasSelection ? '转义选中的文本' : '转义全部内容'" @click="escapeSelection"><Quote :size="14" />转义</button>
+        <button class="format-button" title="取消选区转义；没有选区时处理全部内容" @click="unescapeSelection"><Undo2 :size="14" />取消转义</button>
+      </template>
     </div>
     <div ref="host" class="script-editor-host"></div>
   </div>

@@ -189,7 +189,7 @@ async fn handle_post(
             "protocolVersion": negotiated_protocol_version(&message),
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": "reqly", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": "Environment workflow: before running requests in a named environment, call reqly_list_environments, select the exact returned environment ID without guessing, call reqly_switch_environment once, then call reqly_run_request without environmentId. The active environment persists for subsequent runs until explicitly switched again. Use reqly_list_environment_variables to read public variables; private variables are never exposed through MCP. If the requested environment name is missing or ambiguous, ask the user instead of choosing an ID."
+            "instructions": "Environment workflow: before running requests in a named environment, call reqly_list_environments, select the exact returned environment ID without guessing, call reqly_switch_environment once, then call reqly_run_request without environmentId. The active environment persists for subsequent runs until explicitly switched again. Use reqly_list_environment_variables to read public variables. Private variables may be created, but their names and values are never returned and they cannot be updated through MCP. If the requested environment name is missing or ambiguous, ask the user instead of choosing an ID."
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_definitions() })),
@@ -249,6 +249,38 @@ fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": { "environmentId": { "type": "string", "minLength": 1 } },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "reqly_create_environment_variable",
+            "description": "Create an environment variable in the active environment or an exact environment ID. New variables default to private and are propagated with their initial value to environments that do not already contain the same key. Existing historical values are never overwritten. Private variable names and values are omitted from the result.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "environmentId": { "type": "string", "minLength": 1 },
+                    "key": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                    "value": { "type": "string", "default": "" },
+                    "enabled": { "type": "boolean", "default": true },
+                    "isPrivate": { "type": "boolean", "default": true }
+                },
+                "required": ["key"], "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "reqly_update_environment_variable",
+            "description": "Update a public variable in one environment. Private variables cannot be viewed or updated and are treated as unavailable. Supports changing value, enabled state, or making a public variable private; variable keys cannot be renamed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "environmentId": { "type": "string", "minLength": 1 },
+                    "key": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                    "value": { "type": "string" },
+                    "enabled": { "type": "boolean" },
+                    "isPrivate": { "type": "boolean", "const": true }
+                },
+                "required": ["key"],
+                "anyOf": [{ "required": ["value"] }, { "required": ["enabled"] }, { "required": ["isPrivate"] }],
                 "additionalProperties": false
             }
         }),
@@ -432,6 +464,12 @@ async fn call_tool(state: &McpState, params: Value) -> Result<Value, (i64, Strin
         "reqly_list_environment_variables" => {
             list_environment_variables(&state.app, &arguments)
         }
+        "reqly_create_environment_variable" => {
+            create_environment_variable(&state.app, &arguments)
+        }
+        "reqly_update_environment_variable" => {
+            update_environment_variable(&state.app, &arguments)
+        }
         "reqly_switch_environment" => switch_environment(&state.app, &arguments),
         "reqly_create_collection" => create_collection(&state.app, &arguments),
         "reqly_create_subgroup" => create_subgroup(&state.app, &arguments),
@@ -586,6 +624,227 @@ fn public_environment_variables(
         },
         "variables": variables
     }))
+}
+
+fn create_environment_variable(app: &AppHandle, arguments: &Value) -> Result<Value, String> {
+    let mut workspace = load_workspace(app)?;
+    let result = create_environment_variable_in_workspace(&mut workspace, arguments)?;
+    save_workspace(app, &workspace)?;
+    Ok(result)
+}
+
+fn create_environment_variable_in_workspace(
+    workspace: &mut Value,
+    arguments: &Value,
+) -> Result<Value, String> {
+    let environment_id = requested_environment_id(workspace, arguments)?;
+    let key = environment_variable_key(arguments)?;
+    let value = optional_string(arguments, "value")?.unwrap_or_default();
+    let enabled = optional_bool(arguments, "enabled")?.unwrap_or(true);
+    let is_private = optional_bool(arguments, "isPrivate")?.unwrap_or(true);
+    let environments = workspace["environments"]
+        .as_array_mut()
+        .ok_or("Invalid workspace: environments must be an array")?;
+    let target_index = environments
+        .iter()
+        .position(|environment| environment["id"].as_str() == Some(environment_id.as_str()))
+        .ok_or_else(|| format!("Environment not found: {environment_id}"))?;
+    if environment_has_variable(&environments[target_index], &key) {
+        return Err(format!(
+            "Environment variable already exists or is unavailable: {key}"
+        ));
+    }
+
+    let mut target_variable = None;
+    for (index, environment) in environments.iter_mut().enumerate() {
+        if index != target_index && environment_has_variable(environment, &key) {
+            continue;
+        }
+        let variable = insert_environment_variable(
+            environment,
+            &key,
+            &value,
+            enabled,
+            is_private,
+        )?;
+        if index == target_index {
+            target_variable = Some(variable);
+        }
+    }
+
+    if is_private {
+        Ok(json!({
+            "created": true,
+            "isPrivate": true,
+            "environmentId": environment_id
+        }))
+    } else {
+        Ok(json!({
+            "created": true,
+            "environmentId": environment_id,
+            "variable": public_variable_result(&target_variable.unwrap())
+        }))
+    }
+}
+
+fn update_environment_variable(app: &AppHandle, arguments: &Value) -> Result<Value, String> {
+    let mut workspace = load_workspace(app)?;
+    let result = update_environment_variable_in_workspace(&mut workspace, arguments)?;
+    save_workspace(app, &workspace)?;
+    Ok(result)
+}
+
+fn update_environment_variable_in_workspace(
+    workspace: &mut Value,
+    arguments: &Value,
+) -> Result<Value, String> {
+    let environment_id = requested_environment_id(workspace, arguments)?;
+    let key = environment_variable_key(arguments)?;
+    let value = optional_string(arguments, "value")?;
+    let enabled = optional_bool(arguments, "enabled")?;
+    let make_private = optional_bool(arguments, "isPrivate")?;
+    if make_private == Some(false) {
+        return Err("isPrivate may only be set to true".into());
+    }
+    if value.is_none() && enabled.is_none() && make_private.is_none() {
+        return Err("Provide value, enabled, and/or isPrivate to update".into());
+    }
+    let environment = workspace["environments"]
+        .as_array_mut()
+        .and_then(|environments| {
+            environments
+                .iter_mut()
+                .find(|environment| environment["id"].as_str() == Some(environment_id.as_str()))
+        })
+        .ok_or_else(|| format!("Environment not found: {environment_id}"))?;
+    let variable = environment["variables"]
+        .as_array_mut()
+        .and_then(|variables| {
+            variables.iter_mut().find(|variable| {
+                variable["key"].as_str() == Some(key.as_str())
+                    && variable["isPrivate"].as_bool() != Some(true)
+            })
+        })
+        .ok_or_else(|| format!("Public environment variable not found: {key}"))?;
+
+    if let Some(value) = value {
+        variable["value"] = Value::String(value);
+    }
+    if let Some(enabled) = enabled {
+        variable["enabled"] = Value::Bool(enabled);
+    }
+    if make_private == Some(true) {
+        variable["isPrivate"] = Value::Bool(true);
+        return Ok(json!({
+            "updated": true,
+            "isPrivate": true,
+            "environmentId": environment_id
+        }));
+    }
+    Ok(json!({
+        "updated": true,
+        "environmentId": environment_id,
+        "variable": public_variable_result(variable)
+    }))
+}
+
+fn requested_environment_id(workspace: &Value, arguments: &Value) -> Result<String, String> {
+    match arguments.get("environmentId") {
+        Some(Value::String(value)) if !value.trim().is_empty() => Ok(value.trim().to_string()),
+        Some(_) => Err("environmentId must be a non-empty string".into()),
+        None => workspace["activeEnvironmentId"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "Reqly workspace does not have an active environment".into()),
+    }
+}
+
+fn environment_variable_key(arguments: &Value) -> Result<String, String> {
+    let key = required_string(arguments, "key")?;
+    let segments = key.split('.').collect::<Vec<_>>();
+    if segments.len() > 3 || segments.iter().any(|segment| segment.trim().is_empty()) {
+        return Err(format!(
+            "Environment variable key supports 1 to 3 non-empty levels: {key}"
+        ));
+    }
+    Ok(key)
+}
+
+fn environment_has_variable(environment: &Value, key: &str) -> bool {
+    environment["variables"]
+        .as_array()
+        .is_some_and(|variables| {
+            variables
+                .iter()
+                .any(|variable| variable["key"].as_str() == Some(key))
+        })
+}
+
+fn insert_environment_variable(
+    environment: &mut Value,
+    key: &str,
+    value: &str,
+    enabled: bool,
+    is_private: bool,
+) -> Result<Value, String> {
+    if !environment["variables"].is_array() {
+        environment["variables"] = json!([]);
+    }
+    let variable = json!({
+        "id": Uuid::new_v4().to_string(),
+        "key": key,
+        "value": value,
+        "enabled": enabled,
+        "isPrivate": is_private
+    });
+    let variables = environment["variables"].as_array_mut().unwrap();
+    if let Some(placeholder) = variables.iter_mut().find(|variable| {
+        variable["key"]
+            .as_str()
+            .is_none_or(|key| key.trim().is_empty())
+    }) {
+        let id = placeholder["id"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        *placeholder = variable.clone();
+        placeholder["id"] = Value::String(id);
+        return Ok(placeholder.clone());
+    }
+    variables.push(variable.clone());
+    Ok(variable)
+}
+
+fn public_variable_result(variable: &Value) -> Value {
+    json!({
+        "key": variable["key"],
+        "value": variable["value"],
+        "enabled": variable["enabled"].as_bool().unwrap_or(true),
+        "isPrivate": false
+    })
+}
+
+fn optional_string(arguments: &Value, key: &str) -> Result<Option<String>, String> {
+    arguments
+        .get(key)
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| format!("{key} must be a string"))
+        })
+        .transpose()
+}
+
+fn optional_bool(arguments: &Value, key: &str) -> Result<Option<bool>, String> {
+    arguments
+        .get(key)
+        .map(|value| {
+            value
+                .as_bool()
+                .ok_or_else(|| format!("{key} must be a boolean"))
+        })
+        .transpose()
 }
 
 fn switch_environment(app: &AppHandle, arguments: &Value) -> Result<Value, String> {
@@ -1062,14 +1321,26 @@ fn delete_request(app: &AppHandle, arguments: &Value) -> Result<Value, String> {
     let request_id = required_string(arguments, "requestId")?;
     let mut deleted = storage::delete_request(app, &request_id)?
         .ok_or_else(|| format!("Request not found: {request_id}"))?;
+    let mut next_request_id = String::new();
     let sync_warning = match storage::load_workspace_index(app) {
-        Ok(Some(index)) => app
-            .emit("workspace-updated", index)
-            .err()
-            .map(|error| error.to_string()),
+        Ok(Some(index)) => {
+            next_request_id = index["selectedRequestId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            app.emit("workspace-updated", index)
+                .err()
+                .map(|error| error.to_string())
+        }
         Ok(None) => Some("workspace index was not saved".to_string()),
         Err(error) => Some(error),
     };
+    if let Err(error) = app.emit(
+        "request-deleted",
+        json!({ "requestId": request_id, "nextRequestId": next_request_id }),
+    ) {
+        deleted["syncWarning"] = Value::String(error.to_string());
+    }
     if let Some(warning) = sync_warning {
         deleted["syncWarning"] = Value::String(warning);
     }
@@ -1173,6 +1444,86 @@ mod tests {
         assert_eq!(
             result["variables"][0]["value"],
             "https://staging.example.com"
+        );
+    }
+
+    #[test]
+    fn private_variables_can_be_created_but_not_returned_or_updated() {
+        let mut workspace = json!({
+            "activeEnvironmentId": "development",
+            "environments": [
+                { "id": "development", "name": "Development", "variables": [] },
+                { "id": "production", "name": "Production", "variables": [
+                    { "id": "existing", "key": "token", "value": "historical", "enabled": true, "isPrivate": true }
+                ] }
+            ]
+        });
+        let create_result = create_environment_variable_in_workspace(
+            &mut workspace,
+            &json!({ "key": "token", "value": "new-secret", "isPrivate": true }),
+        )
+        .unwrap();
+
+        assert_eq!(create_result["created"], true);
+        assert!(!create_result.to_string().contains("token"));
+        assert!(!create_result.to_string().contains("new-secret"));
+        assert_eq!(
+            workspace["environments"][0]["variables"][0]["value"],
+            "new-secret"
+        );
+        assert_eq!(
+            workspace["environments"][1]["variables"][0]["value"],
+            "historical"
+        );
+
+        let error = update_environment_variable_in_workspace(
+            &mut workspace,
+            &json!({ "key": "token", "value": "changed" }),
+        )
+        .unwrap_err();
+        assert_eq!(error, "Public environment variable not found: token");
+        assert_eq!(
+            workspace["environments"][0]["variables"][0]["value"],
+            "new-secret"
+        );
+    }
+
+    #[test]
+    fn public_variable_creation_propagates_once_and_updates_locally() {
+        let mut workspace = json!({
+            "activeEnvironmentId": "development",
+            "environments": [
+                { "id": "development", "name": "Development", "variables": [] },
+                { "id": "staging", "name": "Staging", "variables": [] }
+            ]
+        });
+        let create_result = create_environment_variable_in_workspace(
+            &mut workspace,
+            &json!({ "key": "baseUrl", "value": "https://initial.example.com", "isPrivate": false }),
+        )
+        .unwrap();
+
+        assert_eq!(
+            create_result["variable"]["value"],
+            "https://initial.example.com"
+        );
+        assert_eq!(
+            workspace["environments"][1]["variables"][0]["value"],
+            "https://initial.example.com"
+        );
+
+        let update_result = update_environment_variable_in_workspace(
+            &mut workspace,
+            &json!({ "key": "baseUrl", "value": "https://development.example.com" }),
+        )
+        .unwrap();
+        assert_eq!(
+            update_result["variable"]["value"],
+            "https://development.example.com"
+        );
+        assert_eq!(
+            workspace["environments"][1]["variables"][0]["value"],
+            "https://initial.example.com"
         );
     }
 }

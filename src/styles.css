@@ -336,7 +336,8 @@ input[type="checkbox"] { width: 13px; height: 13px; margin: 0 0 0 5px; accent-co
 .body-editor > textarea, .script-editor textarea { flex: 1; min-height: 110px; width: 100%; resize: none; border: 1px solid #2c3035; border-radius: 4px; padding: 11px 13px; outline: 0; background: #16181a; color: #c9cdd2; font: 13px/1.7 var(--font-mono); tab-size: 2; }
 .body-editor > textarea:focus, .script-editor textarea:focus { border-color: #464b52; }
 .format-button { height: 28px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid #b9c3c9; border-radius: 4px; padding: 0 9px; color: #4f5c65; background: #eef1f2; font-size: 11px; cursor: pointer; }
-.format-button:hover { border-color: #8e9aa2; color: #26323a; background: #e1e6e8; }
+.format-button:hover:not(:disabled) { border-color: #8e9aa2; color: #26323a; background: #e1e6e8; }
+.format-button:disabled { opacity: .42; cursor: default; }
 .format-button.danger-button:hover { border-color: var(--red); color: var(--red); background: color-mix(in srgb, var(--red) 8%, #f3f5f5); }
 .body-format-error { flex: 0 0 auto; margin-top: 7px; color: var(--red); font-size: 11px; }
 .form-importer { flex: 0 0 auto; margin-bottom: 10px; padding: 10px 0; border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); }
@@ -601,7 +602,8 @@ input[type="checkbox"] { width: 13px; height: 13px; margin: 0 0 0 5px; accent-co
 .script-kind-tabs button.active { color: #253039; font-weight: 600; }
 .script-kind-tabs button.active::after { content: ""; position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: var(--accent); }
 .script-editor-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border: 1px solid #c1cbd0; border-radius: 4px; background: #f3f5f5; }
-.script-editor-toolbar { flex: 0 0 37px; display: flex; align-items: center; justify-content: flex-end; padding: 0 7px; border-bottom: 1px solid #cbd2d7; background: #e9edef; }
+.script-editor-toolbar { flex: 0 0 37px; display: flex; align-items: center; justify-content: flex-end; gap: 6px; overflow-x: auto; padding: 0 7px; border-bottom: 1px solid #cbd2d7; background: #e9edef; }
+.script-editor-toolbar .format-button { flex: 0 0 auto; }
 .script-editor-host { flex: 1; min-height: 0; overflow: hidden; background: #f3f5f5; }
 .script-editor-shell:focus-within { border-color: #87949c; }
 .script-editor-host .cm-editor { height: 100%; }
@@ -980,7 +982,7 @@ input[type="checkbox"] { width: 13px; height: 13px; margin: 0 0 0 5px; accent-co
 .theme-dark .body-editor .form-importer textarea { border-color: #454b52; color: #d9dcdf; background: #191b1e; }
 .theme-dark .form-import-heading { color: #b3bac0; }
 .theme-dark .format-button { border-color: #4b5259; color: #b8bec4; background: #292d31; }
-.theme-dark .format-button:hover { border-color: #69727b; color: #eef0f1; background: #34393e; }
+.theme-dark .format-button:hover:not(:disabled) { border-color: #69727b; color: #eef0f1; background: #34393e; }
 .theme-dark .empty-editor,
 .theme-dark .editor-caption .hint { color: #7e868e; }
 .theme-dark .editor-caption { color: #afb4ba; }
