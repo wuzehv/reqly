@@ -164,6 +164,9 @@ const ready = ref(false);
 const startupError = ref("");
 const openRequestIds = ref([]);
 const visibleRequestIds = ref([]);
+const recentRequestIds = ref([]);
+const requestTabSwitcher = ref(null);
+const requestTabSwitcherList = ref(null);
 const requestTabsElement = ref(null);
 const requestTabsAvailableWidth = ref(832);
 const requestTabMenuOpen = ref(false);
@@ -728,6 +731,7 @@ function requestTabData(id) {
 }
 const openRequestTabs = computed(() => openRequestIds.value.map(requestTabData));
 const visibleRequestTabs = computed(() => visibleRequestIds.value.map(requestTabData));
+const requestTabSwitcherTabs = computed(() => requestTabSwitcher.value?.ids.map(requestTabData) || []);
 const filteredOpenRequestTabs = computed(() => {
   const query = requestTabSearch.value.trim().toLowerCase();
   if (!query) return openRequestTabs.value;
@@ -1850,6 +1854,36 @@ function switchRequestTab(offset) {
   const currentIndex = Math.max(0, ids.indexOf(workspace.selectedRequestId));
   const nextIndex = (currentIndex + offset + ids.length) % ids.length;
   changeSelectedRequest(ids[nextIndex]);
+}
+
+function stepRequestTabSwitcher(offset, modifier) {
+  if (!requestTabSwitcher.value) {
+    const openIds = new Set(openRequestIds.value);
+    const orderedIds = new Set([
+      workspace.selectedRequestId,
+      ...recentRequestIds.value,
+      ...openRequestIds.value,
+    ]);
+    const ids = [...orderedIds].filter((id) => openIds.has(id));
+    if (ids.length < 2) return;
+    requestTabSwitcher.value = { ids, index: 0, modifier };
+    requestTabMenuOpen.value = false;
+  }
+  const switcher = requestTabSwitcher.value;
+  switcher.index = (switcher.index + offset + switcher.ids.length) % switcher.ids.length;
+}
+
+function cancelRequestTabSwitcher() {
+  requestTabSwitcher.value = null;
+}
+
+function confirmRequestTabSwitcher() {
+  const switcher = requestTabSwitcher.value;
+  cancelRequestTabSwitcher();
+  const id = switcher?.ids[switcher.index];
+  if (id && openRequestIds.value.includes(id) && id !== workspace.selectedRequestId) {
+    void changeSelectedRequest(id);
+  }
 }
 
 function switchRequestTabByIndex(index) {
@@ -3770,9 +3804,22 @@ watch(
 watch(
   () => workspace.selectedRequestId,
   (id) => {
-    if (ready.value && id) addOpenRequestTab(id);
+    cancelRequestTabSwitcher();
+    if (!ready.value || !id) return;
+    addOpenRequestTab(id);
+    recentRequestIds.value = [id, ...recentRequestIds.value.filter((recentId) => recentId !== id)];
   },
 );
+
+watch(() => [...openRequestIds.value], (ids) => {
+  const openIds = new Set(ids);
+  recentRequestIds.value = recentRequestIds.value.filter((id) => openIds.has(id));
+  if (requestTabSwitcher.value?.ids.some((id) => !openIds.has(id))) cancelRequestTabSwitcher();
+});
+
+watch(() => requestTabSwitcher.value?.index, () => {
+  requestTabSwitcherList.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+}, { flush: "post" });
 
 watch(requestTabsElement, (element, previousElement) => {
   if (!requestTabsResizeObserver) return;
@@ -3839,6 +3886,18 @@ watch(
 
 function handleKeydown(event) {
   if (!ready.value) return;
+  const modifierKey = event.ctrlKey || event.metaKey;
+  const requestTabShortcutBlocked = confirmDialog.open || settingsOpen.value || batchOpen.value || curlImportOpen.value;
+  if (modifierKey && !event.altKey && !requestTabShortcutBlocked && event.key === "Tab") {
+    event.preventDefault();
+    stepRequestTabSwitcher(event.shiftKey ? -1 : 1, event.ctrlKey ? "Control" : "Meta");
+    return;
+  }
+  if (requestTabSwitcher.value && event.key === "Escape") {
+    event.preventDefault();
+    cancelRequestTabSwitcher();
+    return;
+  }
   if (event.key === "Escape" && curlImportOpen.value && !curlImporting.value) {
     closeCurlImport();
     return;
@@ -3880,9 +3939,7 @@ function handleKeydown(event) {
     batchOpen.value = false;
     return;
   }
-  const modifierKey = event.ctrlKey || event.metaKey;
-  const requestTabShortcutBlocked = confirmDialog.open || settingsOpen.value || batchOpen.value || curlImportOpen.value;
-  if (modifierKey && !requestTabShortcutBlocked && (event.key === "Tab" || event.key === "PageDown" || event.key === "PageUp")) {
+  if (modifierKey && !requestTabShortcutBlocked && (event.key === "PageDown" || event.key === "PageUp")) {
     event.preventDefault();
     switchRequestTab(event.shiftKey || event.key === "PageUp" ? -1 : 1);
     return;
@@ -3900,6 +3957,12 @@ function handleKeydown(event) {
     event.preventDefault();
     persist();
   }
+}
+
+function handleRequestTabSwitcherKeyup(event) {
+  if (event.key !== requestTabSwitcher.value?.modifier) return;
+  event.preventDefault();
+  confirmRequestTabSwitcher();
 }
 
 function reloadWorkspace() {
@@ -3934,6 +3997,7 @@ onMounted(async () => {
     }
     openRequestIds.value = workspace.selectedRequestId ? [workspace.selectedRequestId] : [];
     visibleRequestIds.value = [...openRequestIds.value];
+    recentRequestIds.value = [...openRequestIds.value];
     await nextTick();
     ready.value = true;
   } catch (error) {
@@ -3952,6 +4016,8 @@ onMounted(async () => {
   }
 
   window.addEventListener("keydown", handleKeydown);
+  window.addEventListener("keyup", handleRequestTabSwitcherKeyup);
+  window.addEventListener("blur", cancelRequestTabSwitcher);
   if (typeof ResizeObserver === "function") {
     requestTabsResizeObserver = new ResizeObserver((entries) => {
       const entry = entries[0];
@@ -4052,6 +4118,8 @@ onBeforeUnmount(() => {
   requestTabsResizeObserver?.disconnect();
   requestTabsResizeObserver = null;
   window.removeEventListener("keydown", handleKeydown);
+  window.removeEventListener("keyup", handleRequestTabSwitcherKeyup);
+  window.removeEventListener("blur", cancelRequestTabSwitcher);
   window.removeEventListener("focus", handleUpdateFocus);
   document.removeEventListener("visibilitychange", handleUpdateFocus);
   stopSidebarResize();
@@ -4711,6 +4779,28 @@ onBeforeUnmount(() => {
         <strong>{{ hasWorkspaceRequests ? "未打开接口" : "还没有请求" }}</strong>
         <span>{{ hasWorkspaceRequests ? "从左侧选择接口打开" : "从左侧分组创建请求" }}</span>
       </main>
+    </div>
+
+    <div v-if="requestTabSwitcher" class="request-switcher-backdrop" @click.self="cancelRequestTabSwitcher">
+      <section class="request-tab-menu request-switcher">
+        <header><strong>最近使用的接口</strong></header>
+        <div ref="requestTabSwitcherList" class="request-tab-menu-list" role="listbox" aria-label="最近使用的接口">
+          <div
+            v-for="(tab, index) in requestTabSwitcherTabs"
+            :key="tab.id"
+            class="request-tab-menu-row"
+            :class="{ active: index === requestTabSwitcher.index }"
+            role="option"
+            :aria-selected="index === requestTabSwitcher.index"
+          >
+            <div class="request-tab-menu-select">
+              <span class="request-document-method" :class="methodClass(tab.method)">{{ tab.method }}</span>
+              <span :title="tab.name">{{ tab.name }}</span>
+              <Check v-if="index === requestTabSwitcher.index" :size="14" />
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
 
     <div v-if="curlImportOpen" class="curl-import-backdrop" @click.self="closeCurlImport">

@@ -233,6 +233,11 @@ body.resizing-row { cursor: row-resize; user-select: none; }
 .request-tab-menu > footer button:hover:not(:disabled) { border-color: #8f9aa2; background: #dce2e5; }
 .request-tab-menu > footer button.danger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--red) 55%, #bdc6cc); color: var(--red); }
 .request-tab-menu > footer button:disabled { opacity: .42; cursor: default; }
+.request-switcher-backdrop { position: fixed; inset: 0; z-index: 69; display: grid; place-items: center; padding: 16px; }
+.request-tab-menu.request-switcher { position: static; width: min(420px, 100%); }
+.request-switcher .request-tab-menu-list { padding: 6px; }
+.request-switcher .request-tab-menu-row { grid-template-columns: minmax(0, 1fr); }
+.request-switcher .request-tab-menu-select { cursor: default; }
 .request-title-row { height: 49px; display: flex; align-items: center; gap: 10px; padding: 0 20px; border-bottom: 1px solid var(--line-soft); background: #e8ecef; }
 .editable-title { height: 31px; display: flex; align-items: center; gap: 6px; border: 1px solid transparent; border-radius: 4px; padding: 0 7px; transition: border-color .15s, background .15s; }
 .editable-title:hover { border-color: #bdc6cc; background: #f3f5f5; }
