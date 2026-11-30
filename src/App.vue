@@ -901,6 +901,28 @@ function requestBodyValue(request, environmentId = workspace.activeEnvironmentId
     : request.bodies?.[type] || "";
 }
 
+function initialRequestTab(request) {
+  if (!request) return "params";
+  const enabledRows = (rows) => (rows || []).filter((item) => item.enabled && item.key?.trim());
+  const hasBody = request.bodyType === "form"
+    ? enabledRows(request.formBody).length > 0
+    : request.bodyType === "formdata"
+      ? enabledRows(request.formData).some((item) => item.type !== "file" || requestValue(item)?.trim())
+      : Boolean(rawBodyType(request.bodyType) && requestBodyValue(request)?.trim());
+  if (hasBody) return "body";
+  if (enabledRows(request.params).length) return "params";
+
+  const hasCustomHeaders = enabledRows(request.headers).some((item) =>
+    item.key.trim().toLowerCase() !== "accept"
+    || requestValue(item)?.trim().toLowerCase() !== "application/json",
+  );
+  if (hasCustomHeaders || (request.cookieMode && request.cookieMode !== "inherit")) return "headers";
+
+  const script = request.postScript?.trim();
+  if (script && script !== defaultPostScript.trim()) return "post";
+  return "params";
+}
+
 function setRequestBodyValue(request, value, environmentId = workspace.activeEnvironmentId) {
   const type = rawBodyType(request.bodyType);
   if (!type) {
@@ -945,6 +967,11 @@ function focusBodyEditor(bodyType) {
 
 function selectRequestTab(tabId) {
   activeTab.value = tabId;
+  const id = workspace.selectedRequestId;
+  if (id) {
+    const session = requestSessions.get(id) || {};
+    requestSessions.set(id, { ...session, activeTab: tabId });
+  }
   if (tabId === "body") {
     focusBodyEditor(selectedRequest.value?.bodyType);
     return;
@@ -1833,9 +1860,9 @@ function saveCurrentRequestSession() {
   const id = workspace.selectedRequestId;
   if (!id) return;
   requestSessions.set(id, {
+    ...requestSessions.get(id),
     response: response.value,
     errorMessage: errorMessage.value,
-    activeTab: activeTab.value,
     responseTab: responseTab.value,
     batchResults: batchResults.value,
     selectedBatchResultId: selectedBatchResultId.value,
@@ -1878,7 +1905,6 @@ async function changeSelectedRequest(id) {
   const session = requestSessions.get(id);
   response.value = session?.response || null;
   errorMessage.value = session?.errorMessage || "";
-  activeTab.value = session?.activeTab || "params";
   responseTab.value = session?.responseTab || "body";
   batchResults.value = session?.batchResults || [];
   selectedBatchResultId.value = session?.selectedBatchResultId || batchResults.value.at(-1)?.id || "";
@@ -3498,7 +3524,6 @@ function setRequestExecutionResult(requestId, result, error) {
     ...session,
     response: result,
     errorMessage: error,
-    activeTab: session.activeTab || "params",
     responseTab: "body",
   });
 }
@@ -3732,6 +3757,14 @@ watch(
 );
 
 watch(sidebarCompact, closeSidebarMenu);
+
+watch(
+  () => selectedRequest.value?.id,
+  (id) => {
+    activeTab.value = requestSessions.get(id)?.activeTab || initialRequestTab(selectedRequest.value);
+  },
+  { immediate: true },
+);
 
 watch(
   () => workspace.selectedRequestId,
