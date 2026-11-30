@@ -194,6 +194,13 @@ const formImportText = ref("");
 const formImportMode = ref("auto");
 const formImportStrategy = ref("replace");
 const formImportError = ref("");
+const curlImportOpen = ref(false);
+const curlImportText = ref("");
+const curlImportError = ref("");
+const curlImporting = ref(false);
+const curlImportTargetId = ref("");
+const curlImportTargetSearch = ref("");
+const curlImportTargetMenuOpen = ref(false);
 const batchOpen = ref(false);
 const batchRunning = ref(false);
 const batchStopping = ref(false);
@@ -735,6 +742,31 @@ const activeRequestBody = computed({
 
 const selectedCollection = computed(() => selectedRequestLocation.value?.collection || null);
 const selectedRequestGroup = computed(() => selectedRequestLocation.value?.group || null);
+const curlImportTargets = computed(() => generatedCollectionsLast(workspace.collections).flatMap((collection) => [
+  { id: collection.id, label: collection.name, kind: "一级集合" },
+  ...(collection.groups || []).map((group) => ({
+    id: group.id,
+    label: `${collection.name} / ${group.name}`,
+    kind: "二级分组",
+  })),
+]));
+const curlImportTargetName = computed(() => {
+  return curlImportTargets.value.find((target) => target.id === curlImportTargetId.value)?.label || "我的接口";
+});
+const filteredCurlImportTargets = computed(() => {
+  const query = curlImportTargetSearch.value.trim();
+  if (!query) return curlImportTargets.value;
+  return curlImportTargets.value
+    .filter((target) => fuzzyVariableMatch(target.label, query))
+    .sort((left, right) => {
+      const normalized = query.toLowerCase();
+      const leftLabel = left.label.toLowerCase();
+      const rightLabel = right.label.toLowerCase();
+      const leftRank = leftLabel.startsWith(normalized) ? 0 : leftLabel.includes(normalized) ? 1 : 2;
+      const rightRank = rightLabel.startsWith(normalized) ? 0 : rightLabel.includes(normalized) ? 1 : 2;
+      return leftRank - rightRank || left.label.length - right.label.length || left.label.localeCompare(right.label);
+    });
+});
 
 const scriptGroupLocation = computed(() => findRequestGroupById(scriptCollectionId.value));
 const scriptCollection = computed(() =>
@@ -765,14 +797,14 @@ const selectedPreScriptProfileGroups = computed(() => {
 
 const filteredCollections = computed(() => {
   const query = searchText.value.trim().toLowerCase();
-  if (!query) return workspace.collections;
+  if (!query) return generatedCollectionsLast(workspace.collections);
   if (isTauri()) {
     const byContainer = new Map();
     for (const request of requestSearchResults.value) {
       if (!byContainer.has(request.containerId)) byContainer.set(request.containerId, []);
       byContainer.get(request.containerId).push(request);
     }
-    return workspace.collections.map((collection) => ({
+    return generatedCollectionsLast(workspace.collections.map((collection) => ({
       ...collection,
       expanded: true,
       requests: byContainer.get(collection.id) || [],
@@ -781,9 +813,9 @@ const filteredCollections = computed(() => {
         expanded: true,
         requests: byContainer.get(group.id) || [],
       })).filter((group) => group.name.toLowerCase().includes(query) || group.requests.length),
-    })).filter((collection) => collection.name.toLowerCase().includes(query) || collection.requests.length || collection.groups.length);
+    })).filter((collection) => collection.name.toLowerCase().includes(query) || collection.requests.length || collection.groups.length));
   }
-  return workspace.collections
+  return generatedCollectionsLast(workspace.collections
     .map((collection) => {
       const collectionMatches = collection.name.toLowerCase().includes(query);
       const requests = collectionMatches ? collection.requests : collection.requests.filter(
@@ -798,7 +830,7 @@ const filteredCollections = computed(() => {
       }).filter((group) => collectionMatches || group.name.toLowerCase().includes(query) || group.requests.length);
       return { ...collection, expanded: true, requests, groups };
     })
-    .filter((collection) => collection.name.toLowerCase().includes(query) || collection.requests.length || collection.groups.length);
+    .filter((collection) => collection.name.toLowerCase().includes(query) || collection.requests.length || collection.groups.length));
 });
 
 const activeRequests = (collection) => collection.requests
@@ -1018,7 +1050,14 @@ const variableHierarchy = computed(() => {
 const methodClass = (method) => `method-${method.toLowerCase()}`;
 const sidebarNameParts = (value) => String(value || "").split(/([A-Z][A-Z0-9_-]*[A-Z0-9])/g).filter(Boolean);
 const isSidebarCapsPart = (value) => /^[A-Z][A-Z0-9_-]*[A-Z0-9]$/.test(value);
-const isGeneratedCollection = (collection) => collection.generatedSource === "response-url" || collection.name === "自动生成接口";
+function isGeneratedCollection(collection) {
+  return collection.generatedSource === "response-url" || collection.name === "自动生成接口";
+}
+
+function generatedCollectionsLast(collections) {
+  return [...collections].sort((left, right) =>
+    Number(isGeneratedCollection(left)) - Number(isGeneratedCollection(right)));
+}
 
 const selectedBatchResult = computed(() =>
   batchResults.value.find((item) => item.id === selectedBatchResultId.value) || null,
@@ -2244,6 +2283,199 @@ function browserImportPreScriptConflict(payload) {
   if (!profileName) return null;
   const existing = workspace.preScriptProfiles.find((profile) => profile.name === profileName);
   return existing ? { profileName, templateId: existing.id } : null;
+}
+
+function openCurlImport(targetId = "") {
+  const explicitTargetId = typeof targetId === "string" ? targetId : "";
+  const currentTargetId = selectedRequestGroup.value?.id || "";
+  const rememberedTargetId = findRequestGroupById(curlImportTargetId.value)?.group.id || "";
+  curlImportTargetId.value = findRequestGroupById(explicitTargetId)?.group.id
+    || currentTargetId
+    || rememberedTargetId
+    || workspace.collections[0]?.id
+    || "";
+  curlImportText.value = "";
+  curlImportError.value = "";
+  curlImportTargetSearch.value = "";
+  curlImportTargetMenuOpen.value = false;
+  curlImportOpen.value = true;
+  nextTick(() => document.querySelector(".curl-import-text")?.focus());
+}
+
+function closeCurlImport() {
+  if (curlImporting.value) return;
+  curlImportOpen.value = false;
+  curlImportError.value = "";
+  curlImportTargetMenuOpen.value = false;
+}
+
+function openCurlImportTargetMenu() {
+  if (curlImporting.value) return;
+  curlImportTargetSearch.value = "";
+  curlImportTargetMenuOpen.value = true;
+  nextTick(() => document.querySelector(".curl-import-target-search input")?.focus());
+}
+
+function toggleCurlImportTargetMenu() {
+  if (curlImportTargetMenuOpen.value) {
+    curlImportTargetMenuOpen.value = false;
+    return;
+  }
+  openCurlImportTargetMenu();
+}
+
+function closeCurlImportTargetMenu(event) {
+  const container = event?.currentTarget;
+  if (event.relatedTarget instanceof Node && container?.contains(event.relatedTarget)) return;
+  window.setTimeout(() => {
+    if (container?.contains(document.activeElement)) return;
+    curlImportTargetMenuOpen.value = false;
+  }, 0);
+}
+
+function selectCurlImportTarget(targetId) {
+  curlImportTargetId.value = targetId;
+  curlImportTargetSearch.value = "";
+  curlImportTargetMenuOpen.value = false;
+}
+
+function selectFirstCurlImportTarget() {
+  const [target] = filteredCurlImportTargets.value;
+  if (target) selectCurlImportTarget(target.id);
+}
+
+function curlRequestName(method, url) {
+  try {
+    const parsed = new URL(url);
+    const leaf = parsed.pathname.split("/").filter(Boolean).at(-1);
+    return leaf || parsed.hostname;
+  } catch {
+    return `${method} 请求`;
+  }
+}
+
+function basicAuthorization(user, password) {
+  const bytes = new TextEncoder().encode(`${user}:${password}`);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return `Basic ${btoa(binary)}`;
+}
+
+function curlValue(value) {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value;
+  return JSON.stringify(value);
+}
+
+function curlFormPairs(postData, data) {
+  if (postData?.params?.length) {
+    return postData.params.map((item) => pair(item.name || "", item.value || ""));
+  }
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    return Object.entries(data).map(([key, value]) => pair(key, curlValue(value)));
+  }
+  const raw = postData?.text ?? (typeof data === "string" ? data : "");
+  if (!raw) return [pair()];
+  const entries = [...new URLSearchParams(raw).entries()];
+  return entries.length ? entries.map(([key, value]) => pair(key, value)) : [pair()];
+}
+
+function requestFromCurl(parsed, harEntry) {
+  const method = String(parsed.method || harEntry?.request?.method || "GET").toUpperCase();
+  const url = parsed.raw_url || parsed.url || harEntry?.request?.url;
+  if (!url) throw new Error("cURL 中没有有效的请求地址");
+  const request = makeRequest(curlRequestName(method, url), url);
+  request.method = method;
+  syncParamsFromUrl(request);
+
+  const ignoredHeaders = new Set(["host", "content-length", "transfer-encoding"]);
+  request.headers = Object.entries(parsed.headers || {})
+    .filter(([key, value]) => value !== null && !ignoredHeaders.has(key.toLowerCase()))
+    .map(([key, value]) => pair(key, curlValue(value)));
+  const headerNames = new Set(request.headers.map((item) => item.key.toLowerCase()));
+  if (parsed.auth && !headerNames.has("authorization")) {
+    request.headers.push(pair("Authorization", basicAuthorization(parsed.auth.user || "", parsed.auth.password || "")));
+    headerNames.add("authorization");
+  }
+  if (parsed.cookies && Object.keys(parsed.cookies).length && !headerNames.has("cookie")) {
+    request.headers.push(pair("Cookie", Object.entries(parsed.cookies).map(([key, value]) => `${key}=${value}`).join("; ")));
+  }
+  if (!request.headers.length) request.headers.push(pair("Accept", "application/json"));
+
+  const contentType = request.headers
+    .find((item) => item.key.toLowerCase() === "content-type")
+    ?.value.toLowerCase() || "";
+  const postData = harEntry?.request?.postData;
+  const files = Object.entries(parsed.files || {});
+  const formEncoded = contentType.includes("x-www-form-urlencoded")
+    || postData?.mimeType?.includes("x-www-form-urlencoded");
+  if (files.length) {
+    request.bodyType = "formdata";
+    request.formData = [
+      ...Object.entries(parsed.data || {}).map(([key, value]) => formDataPair(key, curlValue(value))),
+      ...files.map(([key, value]) => ({ ...formDataPair(key, value), type: "file" })),
+    ];
+  } else if (formEncoded) {
+    request.bodyType = "form";
+    request.formBody = curlFormPairs(postData, parsed.data);
+  } else if (postData?.text !== undefined || parsed.data !== undefined) {
+    const raw = postData?.text !== undefined
+      ? postData.text
+      : typeof parsed.data === "string" ? parsed.data : JSON.stringify(parsed.data);
+    if (contentType.includes("json") || postData?.mimeType?.includes("json")) {
+      request.bodyType = "json";
+      try {
+        request.bodies.json = JSON.stringify(JSON.parse(raw), null, 2);
+      } catch {
+        request.bodies.json = raw;
+      }
+      request.body = request.bodies.json;
+    } else {
+      request.bodyType = "text";
+      request.bodies.text = raw;
+      request.body = raw;
+    }
+  }
+  return request;
+}
+
+async function importCurlCommand() {
+  const command = curlImportText.value.trim();
+  if (!command || curlImporting.value) return;
+  curlImporting.value = true;
+  curlImportError.value = "";
+  try {
+    const { toHarString, toJsonObjectWarn } = await import("curlconverter");
+    const [parsed, warnings] = toJsonObjectWarn(command);
+    const har = JSON.parse(toHarString(command));
+    const request = requestFromCurl(parsed, har.log?.entries?.[0]);
+    let target = findRequestGroupById(curlImportTargetId.value)?.group;
+    if (!target) {
+      if (workspace.collections.length) throw new Error("请选择有效的目标分组");
+      target = {
+        id: uid(), name: "我的接口", expanded: true, cookiePolicy: "environment",
+        preScriptProfileId: "", preScriptPlaceholders: [], requests: [],
+        requestCount: 0, requestsLoaded: true, groups: [],
+      };
+      workspace.collections.push(target);
+      curlImportTargetId.value = target.id;
+    }
+    target = resolveRequestGroup(target);
+    if (isTauri() && !target.requestsLoaded) await loadGroupRequests(target);
+    target.requests.push(request);
+    target.requestCount = target.requests.length;
+    target.expanded = true;
+    if (isTauri()) cacheRequestDetail(request);
+    curlImportOpen.value = false;
+    await changeSelectedRequest(request.id);
+    clearTimeout(saveTimer);
+    await persist();
+    showNotice(warnings.length ? `cURL 已导入，解析器返回 ${warnings.length} 条兼容性提示` : "cURL 已导入");
+  } catch (error) {
+    curlImportError.value = formatError(error);
+  } finally {
+    curlImporting.value = false;
+  }
 }
 
 async function openArtifactImport() {
@@ -3572,6 +3804,15 @@ watch(
 );
 
 function handleKeydown(event) {
+  if (event.key === "Escape" && curlImportOpen.value && !curlImporting.value) {
+    closeCurlImport();
+    return;
+  }
+  if (curlImportOpen.value && (event.ctrlKey || event.metaKey) && event.key === "Enter") {
+    event.preventDefault();
+    void importCurlCommand();
+    return;
+  }
   if (event.key === "Escape" && sidebarActionMenuKey.value) {
     closeSidebarMenu();
     return;
@@ -3605,7 +3846,7 @@ function handleKeydown(event) {
     return;
   }
   const modifierKey = event.ctrlKey || event.metaKey;
-  const requestTabShortcutBlocked = confirmDialog.open || settingsOpen.value || batchOpen.value;
+  const requestTabShortcutBlocked = confirmDialog.open || settingsOpen.value || batchOpen.value || curlImportOpen.value;
   if (modifierKey && !requestTabShortcutBlocked && (event.key === "Tab" || event.key === "PageDown" || event.key === "PageUp")) {
     event.preventDefault();
     switchRequestTab(event.shiftKey || event.key === "PageUp" ? -1 : 1);
@@ -3825,6 +4066,7 @@ onBeforeUnmount(() => {
           <div class="sidebar-heading-title"><span class="eyebrow">WORKSPACE</span><strong>接口集合</strong></div>
           <div class="sidebar-heading-actions">
             <button class="icon-button" title="折叠全部" @click="collapseAllCollections"><ChevronsUp :size="17" /></button>
+            <button class="icon-button" title="粘贴 cURL 导入" @click="openCurlImport()"><ClipboardPaste :size="17" /></button>
             <button class="icon-button sidebar-import-button" :disabled="importingArtifact" :title="importingArtifact ? importProgress.label : '导入'" @click="openArtifactImport"><FileInput :size="17" /></button>
             <button class="icon-button" title="新建集合" @click="addCollection"><FolderPlus :size="17" /></button>
           </div>
@@ -3868,6 +4110,7 @@ onBeforeUnmount(() => {
                 <button class="row-action" title="集合脚本" @click="openCollectionScript(collection)"><Code2 :size="14" /></button>
                 <button class="row-action" title="添加二级分组" @click="addSubgroup(collection)"><FolderPlus :size="14" /></button>
                 <button class="row-action" title="添加请求" @click="addRequest(collection)"><Plus :size="15" /></button>
+                <button class="row-action" title="导入 cURL 到此集合" @click="openCurlImport(collection.id)"><ClipboardPaste :size="13" /></button>
                 <button class="row-action" title="导出分组" @click="exportCollection(collection)"><Download :size="13" /></button>
                 <button class="row-action danger" title="删除集合" @click="removeCollection(collection)"><Trash2 :size="14" /></button>
               </span>
@@ -3877,6 +4120,7 @@ onBeforeUnmount(() => {
                 <button @click="openCollectionScript(collection); closeSidebarMenu()"><Code2 :size="14" /><span>集合脚本</span></button>
                 <button @click="addSubgroup(collection); closeSidebarMenu()"><FolderPlus :size="14" /><span>添加二级分组</span></button>
                 <button @click="addRequest(collection); closeSidebarMenu()"><Plus :size="15" /><span>添加请求</span></button>
+                <button @click="openCurlImport(collection.id); closeSidebarMenu()"><ClipboardPaste :size="13" /><span>导入 cURL 到此集合</span></button>
                 <button @click="exportCollection(collection); closeSidebarMenu()"><Download :size="13" /><span>导出分组</span></button>
                 <button class="danger" @click="removeCollection(collection); closeSidebarMenu()"><Trash2 :size="14" /><span>删除集合</span></button>
               </div>
@@ -3963,16 +4207,18 @@ onBeforeUnmount(() => {
                   <span v-else class="collection-name"><span v-for="(part, index) in sidebarNameParts(group.name)" :key="index" :class="{ 'sidebar-caps': isSidebarCapsPart(part) }">{{ part }}</span></span>
                   <span class="count sidebar-item-count">{{ group.requestCount || group.requests.length }}</span>
                   <span class="sidebar-direct-actions">
-                    <button class="row-action" title="重命名分组" @click="beginRenameCollection(group)"><Pencil :size="12" /></button>
-                    <button class="row-action" title="添加请求" @click="addRequest(group)"><Plus :size="14" /></button>
-                    <button class="row-action" title="导出二级分组" @click="exportSubgroup(group)"><Download :size="13" /></button>
+                     <button class="row-action" title="重命名分组" @click="beginRenameCollection(group)"><Pencil :size="12" /></button>
+                     <button class="row-action" title="添加请求" @click="addRequest(group)"><Plus :size="14" /></button>
+                     <button class="row-action" title="导入 cURL 到此分组" @click="openCurlImport(group.id)"><ClipboardPaste :size="13" /></button>
+                     <button class="row-action" title="导出二级分组" @click="exportSubgroup(group)"><Download :size="13" /></button>
                     <button class="row-action danger" title="删除二级分组" @click="removeSubgroup(collection, group)"><Trash2 :size="13" /></button>
                   </span>
                   <button class="row-action sidebar-overflow" title="更多操作" :aria-expanded="sidebarMenuOpen('group', group.id)" @click="toggleSidebarMenu($event, 'group', group.id)"><Ellipsis :size="16" /></button>
                   <div v-if="sidebarMenuOpen('group', group.id)" class="sidebar-action-menu" @click.stop>
-                    <button @click="beginRenameCollection(group); closeSidebarMenu()"><Pencil :size="12" /><span>重命名分组</span></button>
-                    <button @click="addRequest(group); closeSidebarMenu()"><Plus :size="14" /><span>添加请求</span></button>
-                    <button @click="exportSubgroup(group); closeSidebarMenu()"><Download :size="13" /><span>导出二级分组</span></button>
+                     <button @click="beginRenameCollection(group); closeSidebarMenu()"><Pencil :size="12" /><span>重命名分组</span></button>
+                     <button @click="addRequest(group); closeSidebarMenu()"><Plus :size="14" /><span>添加请求</span></button>
+                     <button @click="openCurlImport(group.id); closeSidebarMenu()"><ClipboardPaste :size="13" /><span>导入 cURL 到此分组</span></button>
+                     <button @click="exportSubgroup(group); closeSidebarMenu()"><Download :size="13" /><span>导出二级分组</span></button>
                     <button class="danger" @click="removeSubgroup(collection, group); closeSidebarMenu()"><Trash2 :size="13" /><span>删除二级分组</span></button>
                   </div>
                 </div>
@@ -4395,6 +4641,69 @@ onBeforeUnmount(() => {
         <strong>{{ hasWorkspaceRequests ? "未打开接口" : "还没有请求" }}</strong>
         <span>{{ hasWorkspaceRequests ? "从左侧选择接口打开" : "从左侧分组创建请求" }}</span>
       </main>
+    </div>
+
+    <div v-if="curlImportOpen" class="curl-import-backdrop" @click.self="closeCurlImport">
+      <form class="curl-import-dialog" @submit.prevent="importCurlCommand">
+        <header>
+          <div><span class="curl-import-icon"><ClipboardPaste :size="17" /></span><h2>导入 cURL</h2></div>
+          <button type="button" class="icon-button small" title="关闭" :disabled="curlImporting" @click="closeCurlImport"><X :size="17" /></button>
+        </header>
+        <div class="curl-import-body">
+          <span class="curl-import-field-label">目标分组</span>
+          <div class="curl-import-target-combobox" @focusout="closeCurlImportTargetMenu">
+            <button type="button" class="curl-import-target-trigger" :disabled="curlImporting" :aria-expanded="curlImportTargetMenuOpen" @click="toggleCurlImportTargetMenu">
+              <Folder :size="14" />
+              <span :title="curlImportTargetName">{{ curlImportTargetName }}</span>
+              <ChevronDown :size="14" />
+            </button>
+            <div v-if="curlImportTargetMenuOpen" class="curl-import-target-menu">
+              <label class="curl-import-target-search">
+                <Search :size="14" />
+                <input
+                  v-model="curlImportTargetSearch"
+                  placeholder="搜索分组"
+                  @keydown.enter.prevent="selectFirstCurlImportTarget"
+                  @keydown.esc.stop="curlImportTargetMenuOpen = false"
+                />
+              </label>
+              <div class="curl-import-target-options">
+                <button
+                  v-for="target in filteredCurlImportTargets"
+                  :key="target.id"
+                  type="button"
+                  :class="{ active: target.id === curlImportTargetId }"
+                  @mousedown.prevent="selectCurlImportTarget(target.id)"
+                >
+                  <Folder :size="14" />
+                  <span><strong :title="target.label">{{ target.label }}</strong><small>{{ target.kind }}</small></span>
+                  <Check v-if="target.id === curlImportTargetId" :size="14" />
+                </button>
+                <div v-if="!filteredCurlImportTargets.length" class="curl-import-target-empty">没有匹配的分组</div>
+              </div>
+            </div>
+          </div>
+          <label for="curl-import-command">cURL 命令</label>
+          <textarea
+            id="curl-import-command"
+            v-model="curlImportText"
+            class="curl-import-text"
+            spellcheck="false"
+            placeholder="curl 'https://api.example.com/users' -H 'Accept: application/json'"
+            @input="curlImportError = ''"
+          ></textarea>
+          <div v-if="curlImportError" class="curl-import-error">{{ curlImportError }}</div>
+        </div>
+        <footer>
+          <span class="curl-import-target">导入到 <strong>{{ curlImportTargetName }}</strong></span>
+          <button type="button" class="dialog-button" :disabled="curlImporting" @click="closeCurlImport">取消</button>
+          <button type="submit" class="primary-button" :disabled="curlImporting || !curlImportText.trim()">
+            <span v-if="curlImporting" class="spinner"></span>
+            <ClipboardPaste v-else :size="14" />
+            {{ curlImporting ? '解析中' : '导入请求' }}
+          </button>
+        </footer>
+      </form>
     </div>
 
     <div v-if="batchOpen" class="batch-backdrop">
