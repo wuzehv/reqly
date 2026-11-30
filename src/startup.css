@@ -1,0 +1,73 @@
+.app-startup-state {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 14px;
+  padding: 24px;
+  background: radial-gradient(ellipse at center, #f8f9fa, var(--bg, #edf0f2) 72%);
+  color: var(--text, #29323a);
+  font: 13px "Segoe UI Variable", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  text-align: center;
+}
+
+.startup-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  font-size: 25px;
+  font-weight: 700;
+  letter-spacing: -.4px;
+}
+
+.startup-mark {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  background: var(--accent, #d65f35);
+  color: #fff;
+  font-size: 24px;
+  box-shadow: 0 4px 10px rgb(154 67 36 / .2);
+}
+
+.startup-progress {
+  width: 148px;
+  height: 3px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--line-soft, #dce2e5);
+}
+
+.startup-progress::before {
+  content: "";
+  display: block;
+  width: 40%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent, #d65f35);
+  animation: startup-progress-sweep 1.35s ease-in-out infinite;
+}
+
+.app-startup-state p {
+  max-width: min(600px, 100%);
+  margin: 0;
+  color: #59656e;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+@keyframes startup-progress-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .startup-progress::before {
+    animation: none;
+    transform: translateX(75%);
+  }
+}

@@ -5,10 +5,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#17191c" />
     <title>Reqly</title>
+    <link rel="stylesheet" href="/src/startup.css" />
   </head>
 
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div class="app-startup-state">
+        <div class="startup-brand"><span class="startup-mark" aria-hidden="true">R</span>Reqly</div>
+        <div class="startup-progress" aria-hidden="true"></div>
+        <p role="status">正在启动…</p>
+      </div>
+    </div>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

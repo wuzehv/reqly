@@ -161,6 +161,7 @@ const workspace = reactive(defaultWorkspace());
 const sidebarCompact = computed(() => (workspace.appearance.sidebarWidth || 252) < SIDEBAR_COMPACT_WIDTH);
 const sidebarHideCounts = computed(() => (workspace.appearance.sidebarWidth || 252) < SIDEBAR_HIDE_COUNT_WIDTH);
 const ready = ref(false);
+const startupError = ref("");
 const openRequestIds = ref([]);
 const visibleRequestIds = ref([]);
 const requestTabsElement = ref(null);
@@ -3837,6 +3838,7 @@ watch(
 );
 
 function handleKeydown(event) {
+  if (!ready.value) return;
   if (event.key === "Escape" && curlImportOpen.value && !curlImporting.value) {
     closeCurlImport();
     return;
@@ -3900,20 +3902,70 @@ function handleKeydown(event) {
   }
 }
 
+function reloadWorkspace() {
+  window.location.reload();
+}
+
 onMounted(async () => {
+  const desktop = isTauri();
+  try {
+    let saved = desktop
+      ? await invoke("load_workspace")
+      : JSON.parse(localStorage.getItem("reqly-workspace") || "null");
+    if (saved === null) {
+      await persist();
+      if (saveState.value === "error") throw new Error(errorMessage.value);
+      saved = desktop ? await invoke("load_workspace") : cloneData(workspace);
+    }
+    if (!Array.isArray(saved?.collections) || !saved.proxy || typeof saved.proxy !== "object") {
+      throw new Error("本地工作区数据格式无效");
+    }
+    const selectedId = saved.selectedRequestId || "";
+    if (desktop) saved.selectedRequestId = "";
+    Object.assign(workspace, normalizeWorkspace(saved));
+    if (desktop && selectedId) {
+      try {
+        if (await ensureRequestVisible(selectedId) && await loadRequestDetail(selectedId)) {
+          workspace.selectedRequestId = selectedId;
+        }
+      } catch (error) {
+        showNotice(`恢复上次打开的接口失败：${formatError(error)}`);
+      }
+    }
+    openRequestIds.value = workspace.selectedRequestId ? [workspace.selectedRequestId] : [];
+    visibleRequestIds.value = [...openRequestIds.value];
+    await nextTick();
+    ready.value = true;
+  } catch (error) {
+    startupError.value = formatError(error);
+    return;
+  }
+
+  if (desktop) {
+    for (const collection of workspace.collections) {
+      if (collection.expanded) {
+        void loadGroupRequests(collection).catch((error) => {
+          showNotice(`加载分组失败：${formatError(error)}`);
+        });
+      }
+    }
+  }
+
   window.addEventListener("keydown", handleKeydown);
-  requestTabsResizeObserver = new ResizeObserver((entries) => {
-    const entry = entries[0];
-    if (entry) updateRequestTabsAvailableWidth(entry.contentRect.width);
-  });
+  if (typeof ResizeObserver === "function") {
+    requestTabsResizeObserver = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) updateRequestTabsAvailableWidth(entry.contentRect.width);
+    });
+  }
   if (requestTabsElement.value) {
-    requestTabsResizeObserver.observe(requestTabsElement.value);
+    requestTabsResizeObserver?.observe(requestTabsElement.value);
     updateRequestTabsAvailableWidth(requestTabsElement.value.clientWidth);
   }
   startAutomaticUpdateChecks();
   void initializeUpdater();
   try {
-    if (isTauri()) {
+    if (desktop) {
       stopWorkspaceListener = await listen("workspace-updated", async (event) => {
         const syncVersion = ++workspaceSyncVersion;
         const selectionVersion = requestSelectionVersion;
@@ -3964,31 +4016,6 @@ onMounted(async () => {
         const nextRequestId = event.payload?.nextRequestId || nextOpenRequestId;
         if (nextRequestId) void changeSelectedRequest(nextRequestId);
       });
-    }
-    let saved = isTauri()
-      ? await invoke("load_workspace")
-      : JSON.parse(localStorage.getItem("reqly-workspace") || "null");
-    if (!saved?.collections || !saved?.variables || !saved?.proxy) {
-      await persist();
-      saved = isTauri() ? await invoke("load_workspace") : cloneData(workspace);
-    }
-    if (isTauri()) {
-      const selectedId = saved.selectedRequestId;
-      saved.selectedRequestId = "";
-      Object.assign(workspace, normalizeWorkspace(saved));
-      for (const collection of workspace.collections) {
-        if (collection.expanded) await loadGroupRequests(collection);
-      }
-      const targetId = selectedId || "";
-      await ensureRequestVisible(targetId);
-      await loadRequestDetail(targetId);
-      workspace.selectedRequestId = targetId;
-    } else {
-      Object.assign(workspace, normalizeWorkspace(saved));
-    }
-    openRequestIds.value = workspace.selectedRequestId ? [workspace.selectedRequestId] : [];
-    visibleRequestIds.value = [...openRequestIds.value];
-    if (isTauri()) {
       const status = await invoke("get_mcp_status");
       mcpRuntime.running = status.running;
       mcpRuntime.port = status.port;
@@ -4012,9 +4039,8 @@ onMounted(async () => {
       });
     }
   } catch (error) {
-    errorMessage.value = `读取工作区失败：${formatError(error)}`;
+    showNotice(`初始化桌面服务失败：${formatError(error)}`);
   }
-  ready.value = true;
 });
 
 onBeforeUnmount(() => {
@@ -4045,7 +4071,18 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="app-shell" :class="`theme-${workspace.appearance.mode}`" :style="{ '--accent': workspace.appearance.accent }">
+  <div v-if="!ready" class="app-startup-state">
+    <template v-if="startupError">
+      <p role="alert">工作区加载失败。{{ startupError }}</p>
+      <button type="button" class="dialog-button" @click="reloadWorkspace">重新加载</button>
+    </template>
+    <template v-else>
+      <div class="startup-brand"><span class="startup-mark" aria-hidden="true">R</span>Reqly</div>
+      <div class="startup-progress" aria-hidden="true"></div>
+      <p role="status">正在读取工作区…</p>
+    </template>
+  </div>
+  <div v-else class="app-shell" :class="`theme-${workspace.appearance.mode}`" :style="{ '--accent': workspace.appearance.accent }">
     <header class="topbar">
       <div class="brand"><span class="brand-mark">R</span><span>Reqly</span></div>
       <div class="topbar-actions">
