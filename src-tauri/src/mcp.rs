@@ -16,6 +16,7 @@ use crate::storage;
 
 const DEFAULT_POST_SCRIPT: &str =
     "// 收到响应后运行\n// if (pm.response.code === 401) { /* 刷新凭证 */ }";
+const BATCH_DATA_DESCRIPTION: &str = "Saved batch-run dataset. Put {{name}} in Query params (for example params: {\"id\":\"{{id}}\"}) or the selected request Body. Pass 1 to 500 JSON rows as an array. With one placeholder, values like [101,102] or named rows like [{\"id\":101}] are accepted. With multiple placeholders, each row must be an object with all names, for example [{\"id\":101,\"region\":\"sg\"}]. Dotted names accept flat keys or nested objects. Use [] to clear the saved dataset.";
 
 #[derive(Clone)]
 struct McpState {
@@ -320,7 +321,7 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "reqly_create_request",
-            "description": "Create an HTTP request in a Reqly collection or second-level group.",
+            "description": "Create an HTTP request in a Reqly collection or second-level group. To configure batch input, define {{placeholders}} in Query params or Body and supply batchData.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -328,11 +329,16 @@ fn tool_definitions() -> Vec<Value> {
                     "name": { "type": "string", "minLength": 1, "pattern": "\\S" },
                     "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] },
                     "url": { "type": "string", "minLength": 1 },
-                    "params": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean", "null"] } },
+                    "params": { "type": "object", "description": "Query parameter names and values. For batch input, use a placeholder as a value, e.g. {\"id\":\"{{id}}\"}.", "additionalProperties": { "type": ["string", "number", "boolean", "null"] } },
                     "headers": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean", "null"] } },
                     "bodyType": { "type": "string", "enum": ["none", "json", "text", "binary", "form"] },
                     "body": { "description": "Raw JSON/text body, a local file path for binary body, or an object for form body" },
-                    "postScript": { "type": "string", "description": "Optional Post-response JavaScript for this request." }
+                    "postScript": { "type": "string", "description": "Optional Post-response JavaScript for this request." },
+                    "batchData": {
+                        "type": "array", "maxItems": 500, "description": BATCH_DATA_DESCRIPTION,
+                        "items": { "type": ["object", "array", "string", "number", "boolean", "null"] },
+                        "examples": [[101, 102], [{"id": 101, "region": "sg"}]]
+                    }
                 },
                 "required": ["collectionId", "name", "method", "url"],
                 "additionalProperties": false
@@ -406,7 +412,7 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "reqly_update_request",
-            "description": "Update selected fields of a saved Reqly request. Fields not provided remain unchanged.",
+            "description": "Update selected fields of a saved Reqly request. Fields not provided remain unchanged. Set batchData to save rows for the request's Query or Body placeholders.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -414,20 +420,25 @@ fn tool_definitions() -> Vec<Value> {
                     "name": { "type": "string", "minLength": 1, "pattern": "\\S" },
                     "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] },
                     "url": { "type": "string", "minLength": 1, "pattern": "\\S" },
-                    "params": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean", "null"] } },
+                    "params": { "type": "object", "description": "Replacement Query params. For batch input, use a placeholder as a value, e.g. {\"id\":\"{{id}}\"}.", "additionalProperties": { "type": ["string", "number", "boolean", "null"] } },
                     "headers": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean", "null"] } },
                     "bodyType": { "type": "string", "enum": ["none", "json", "text", "binary", "form"] },
                     "body": { "description": "Raw JSON/text body, a local file path for binary body, or an object for form body" },
                     "postScript": { "type": "string" },
                     "pinned": { "type": "boolean" },
-                    "archived": { "type": "boolean" }
+                    "archived": { "type": "boolean" },
+                    "batchData": {
+                        "type": "array", "maxItems": 500, "description": BATCH_DATA_DESCRIPTION,
+                        "items": { "type": ["object", "array", "string", "number", "boolean", "null"] },
+                        "examples": [[101, 102], [{"id": 101, "region": "sg"}], []]
+                    }
                 },
                 "required": ["requestId"],
                 "anyOf": [
                     { "required": ["name"] }, { "required": ["method"] }, { "required": ["url"] },
                     { "required": ["params"] }, { "required": ["headers"] }, { "required": ["bodyType"] },
                     { "required": ["body"] }, { "required": ["postScript"] }, { "required": ["pinned"] },
-                    { "required": ["archived"] }
+                    { "required": ["archived"] }, { "required": ["batchData"] }
                 ],
                 "additionalProperties": false
             }
@@ -1134,7 +1145,7 @@ fn create_request(app: &AppHandle, arguments: &Value) -> Result<Value, String> {
         "text": if body_type == "text" { body.clone() } else { String::new() },
         "binary": if body_type == "binary" { body.clone() } else { String::new() }
     });
-    let request = json!({
+    let mut request = json!({
         "id": Uuid::new_v4().to_string(), "name": name, "method": method, "url": url,
         "params": if params.is_empty() { vec![empty_pair()] } else { params },
         "headers": headers, "bodyType": body_type, "body": body, "formBody": form_body,
@@ -1148,6 +1159,9 @@ fn create_request(app: &AppHandle, arguments: &Value) -> Result<Value, String> {
         "pinned": false, "archived": false
     });
     let mut workspace = load_workspace(app)?;
+    if let Some(batch_data) = arguments.get("batchData") {
+        save_batch_data(&mut request, batch_data, &workspace)?;
+    }
     let collections = workspace["collections"]
         .as_array_mut()
         .ok_or("Invalid workspace: collections must be an array")?;
@@ -1270,6 +1284,10 @@ fn update_request(app: &AppHandle, arguments: &Value) -> Result<Value, String> {
         }
     }
 
+    if let Some(batch_data) = arguments.get("batchData") {
+        save_batch_data(&mut request, batch_data, &load_workspace(app)?)?;
+    }
+
     storage::save_request(app, &request)?;
     let mut result = json!({ "request": request });
     if let Err(error) = app.emit("request-detail-updated", result["request"].clone()) {
@@ -1319,6 +1337,115 @@ fn ensure_request_body_storage(request: &mut Value) {
             request["bodyEnvironmentValues"]["binary"] = json!({});
         }
     }
+}
+
+fn batch_placeholders(request: &Value, workspace: &Value) -> Vec<String> {
+    let active_id = workspace["activeEnvironmentId"].as_str();
+    let override_id = active_id.filter(|id| {
+        !workspace["environments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|env| env["id"].as_str() == Some(*id) && env["isDefault"].as_bool() == Some(true))
+    });
+    let mut names = Vec::new();
+    let mut collect = |value: &Value| {
+        for part in value.as_str().unwrap_or_default().split_inclusive("}}") {
+            let Some(candidate) = part
+                .strip_suffix("}}")
+                .and_then(|part| part.rsplit_once("{{").map(|(_, name)| name))
+            else {
+                continue;
+            };
+            let name = candidate.trim();
+            if !name.is_empty() && !name.contains(['{', '}']) && !names.iter().any(|item| item == name) {
+                names.push(name.to_owned());
+            }
+        }
+    };
+
+    let body_type = request["bodyType"].as_str().unwrap_or("none");
+    let form_field = match body_type {
+        "form" => Some("formBody"),
+        "formdata" => Some("formData"),
+        _ => None,
+    };
+    for field in std::iter::once("params").chain(form_field) {
+        for row in request[field].as_array().into_iter().flatten() {
+            if row["enabled"].as_bool() == Some(true) {
+                collect(&row["key"]);
+                let value = override_id
+                    .and_then(|id| row["environmentValues"].get(id))
+                    .unwrap_or(&row["value"]);
+                collect(value);
+            }
+        }
+    }
+    if form_field.is_none() && body_type != "none" {
+        let body = override_id
+            .and_then(|id| request["bodyEnvironmentValues"][body_type].get(id))
+            .unwrap_or(&request["body"]);
+        collect(body);
+    }
+    names
+}
+
+fn batch_row_has_value(row: &Value, name: &str) -> bool {
+    row.get(name).is_some()
+        || name
+            .split('.')
+            .try_fold(row, |value, segment| {
+                if let Some(items) = value.as_array() {
+                    let index = segment.parse::<usize>().ok()?;
+                    if index.to_string() == segment {
+                        return items.get(index);
+                    }
+                }
+                value.get(segment)
+            })
+            .is_some()
+}
+
+fn save_batch_data(request: &mut Value, data: &Value, workspace: &Value) -> Result<(), String> {
+    let rows = data.as_array().ok_or("batchData must be a JSON array")?;
+    if rows.is_empty() {
+        request["batchData"] = json!("");
+        request["batchPlaceholderNames"] = json!([]);
+        return Ok(());
+    }
+    if rows.len() > 500 {
+        return Err("batchData supports up to 500 rows".into());
+    }
+    let names = batch_placeholders(request, workspace);
+    if names.is_empty() {
+        return Err(
+            "Add at least one {{name}} placeholder to Query params or Body before setting batchData"
+                .into(),
+        );
+    }
+    for (index, row) in rows.iter().enumerate() {
+        if !row.is_object() {
+            if names.len() == 1 {
+                continue;
+            }
+            return Err(format!(
+                "batchData row {} must be an object with keys {}",
+                index + 1,
+                names.join(", ")
+            ));
+        }
+        let missing: Vec<_> = names
+            .iter()
+            .filter(|name| !batch_row_has_value(row, name))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!("batchData row {} is missing {}", index + 1, missing.join(", ")));
+        }
+    }
+    request["batchData"] = json!(serde_json::to_string_pretty(data).map_err(|error| error.to_string())?);
+    request["batchPlaceholderNames"] = json!(names);
+    Ok(())
 }
 
 fn delete_request(app: &AppHandle, arguments: &Value) -> Result<Value, String> {
@@ -1401,6 +1528,57 @@ fn value_as_body(value: Option<&Value>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_data_saves_single_placeholder_rows_and_clears_on_empty_array() {
+        let mut request = json!({
+            "params": [{"key": "id", "value": "{{id}}", "enabled": true}],
+            "bodyType": "none"
+        });
+        let workspace = json!({});
+        let rows = json!([101, {"id": 102}]);
+        save_batch_data(&mut request, &rows, &workspace).unwrap();
+        assert_eq!(request["batchPlaceholderNames"], json!(["id"]));
+        assert_eq!(
+            serde_json::from_str::<Value>(request["batchData"].as_str().unwrap()).unwrap(),
+            rows
+        );
+        save_batch_data(&mut request, &json!([]), &workspace).unwrap();
+        assert_eq!(request["batchData"], "");
+        assert_eq!(request["batchPlaceholderNames"], json!([]));
+    }
+
+    #[test]
+    fn batch_data_validates_query_and_active_environment_body_placeholders() {
+        let mut request = json!({
+            "params": [
+                {"key": "id", "value": "{{id}}", "enabled": true},
+                {"key": "unused", "value": "{{ignored}}", "enabled": false}
+            ],
+            "bodyType": "json",
+            "body": "{{defaultPayload}}",
+            "bodyEnvironmentValues": {"json": {"staging": "{{location.region}}"}}
+        });
+        let workspace = json!({
+            "activeEnvironmentId": "staging",
+            "environments": [{"id": "staging", "isDefault": false}]
+        });
+        let rows = json!([
+            {"id": 101, "location": {"region": "sg"}},
+            {"id": 102, "location.region": "my"}
+        ]);
+        save_batch_data(&mut request, &rows, &workspace).unwrap();
+        assert_eq!(
+            request["batchPlaceholderNames"],
+            json!(["id", "location.region"])
+        );
+        let saved = request.clone();
+        let error = save_batch_data(&mut request, &json!([{"id": 103}]), &workspace).unwrap_err();
+        assert_eq!(error, "batchData row 1 is missing location.region");
+        assert_eq!(request, saved);
+        assert!(save_batch_data(&mut request, &json!([103]), &workspace).is_err());
+        assert!(save_batch_data(&mut request, &json!(vec![101; 501]), &workspace).is_err());
+    }
 
     #[test]
     fn environment_variables_exclude_private_and_empty_entries() {

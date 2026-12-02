@@ -113,8 +113,8 @@ const mcpTools = [
   { name: "reqly_switch_environment", description: "切换工作区当前环境" },
   { name: "reqly_create_collection", description: "创建一级集合" },
   { name: "reqly_create_subgroup", description: "创建二级分组" },
-  { name: "reqly_create_request", description: "创建请求及 Post Script" },
-  { name: "reqly_update_request", description: "修改已保存的请求" },
+  { name: "reqly_create_request", description: "创建请求、Post Script 和批量数据" },
+  { name: "reqly_update_request", description: "修改已保存的请求和批量数据" },
   { name: "reqly_delete_request", description: "永久删除请求" },
   { name: "reqly_list_script_templates", description: "列出 Pre Script 模板" },
   { name: "reqly_create_script_template", description: "创建 Pre Script 模板" },
@@ -3184,44 +3184,44 @@ function applyBatchOverrides(request, overrides) {
 }
 
 function prepareInput(request, variables) {
-  const resolvedUrl = interpolate(request.url, variables);
-  const unresolved = [...resolvedUrl.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)].map((match) => match[1]);
-  if (unresolved.length) throw new Error(`未找到环境变量：${[...new Set(unresolved)].join("、")}`);
-
-  const url = new URL(resolvedUrl);
-  let queryChanged = false;
-  (request.params || [])
+  const unresolved = new Set();
+  const resolve = (value) => {
+    const resolved = interpolate(value, variables);
+    for (const match of resolved.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)) {
+      unresolved.add(match[1].trim());
+    }
+    return resolved;
+  };
+  const resolvedUrl = resolve(request.url);
+  const params = (request.params || [])
     .filter((item) => item.enabled && item.key)
-    .forEach((item) => {
-      const key = interpolate(item.key, variables);
-      const value = interpolate(item.value, variables);
-      const existing = url.searchParams.getAll(key);
-      if (existing.length === 1 && existing[0] === value) return;
-      url.searchParams.set(key, value);
-      queryChanged = true;
-    });
-  let headers = request.headers
-    .filter((item) => item.enabled && item.key)
-    .map((item) => ({ ...item, key: interpolate(item.key, variables), value: interpolate(item.value, variables) }));
+    .map((item) => [resolve(item.key), resolve(item.value)]);
+  const headers = [];
+  for (const item of request.headers || []) {
+    if (!item.enabled || !item.key) continue;
+    const key = resolve(item.key);
+    if (request.bodyType === "formdata" && key.toLowerCase() === "content-type") continue;
+    headers.push({ ...item, key, value: resolve(item.value) });
+  }
   if (request.bodyType === "json" && !headers.some((item) => item.key.toLowerCase() === "content-type")) {
     headers.push({ id: uid(), key: "Content-Type", value: "application/json", enabled: true });
   }
   if (request.bodyType === "form" && !headers.some((item) => item.key.toLowerCase() === "content-type")) {
     headers.push({ id: uid(), key: "Content-Type", value: "application/x-www-form-urlencoded", enabled: true });
   }
-  let body = request.bodyType === "form"
+  const body = request.bodyType === "form"
     ? new URLSearchParams(
         request.formBody
           .filter((item) => item.enabled && item.key)
-          .map((item) => [interpolate(item.key, variables), interpolate(item.value, variables)]),
+          .map((item) => [resolve(item.key), resolve(item.value)]),
       ).toString()
     : request.bodyType === "none" || request.bodyType === "binary" || request.bodyType === "formdata"
       ? ""
-      : interpolate(request.body, variables);
+      : resolve(request.body);
   let bodyFilePath = null;
   let multipart = [];
   if (request.bodyType === "binary") {
-    bodyFilePath = interpolate(request.body, variables);
+    bodyFilePath = resolve(request.body);
     if (!headers.some((item) => item.key.toLowerCase() === "content-type")) {
       headers.push({ id: uid(), key: "Content-Type", value: inferredContentType(bodyFilePath), enabled: true });
     }
@@ -3230,11 +3230,20 @@ function prepareInput(request, variables) {
     multipart = (request.formData || [])
       .filter((item) => item.enabled && item.key)
       .map((item) => ({
-        name: interpolate(item.key, variables),
-        value: interpolate(item.value, variables),
+        name: resolve(item.key),
+        value: resolve(item.value),
         kind: item.type === "file" ? "file" : "text",
       }));
-    headers = headers.filter((item) => item.key.toLowerCase() !== "content-type");
+  }
+  if (unresolved.size) throw new Error(`未找到环境变量：${[...unresolved].join("、")}`);
+
+  const url = new URL(resolvedUrl);
+  let queryChanged = false;
+  for (const [key, value] of params) {
+    const existing = url.searchParams.getAll(key);
+    if (existing.length === 1 && existing[0] === value) continue;
+    url.searchParams.set(key, value);
+    queryChanged = true;
   }
   return {
     method: request.method,
@@ -3602,15 +3611,15 @@ function suggestedBatchData(placeholders) {
 
 function batchTemplateChanged(request, placeholders) {
   const previous = request.batchPlaceholderNames || [];
-  if (previous.length && (previous.length !== placeholders.length || previous.some((name, index) => name !== placeholders[index]))) return true;
-  if (!request.batchData.trim() || request.batchData === legacyBatchData) return true;
+  if (!request.batchData.trim()) return true;
+  if (previous.length) {
+    const changed = previous.length !== placeholders.length || previous.some((name) => !placeholders.includes(name));
+    return changed && request.batchData === suggestedBatchData(previous);
+  }
+  if (request.batchData === legacyBatchData) return true;
   try {
     const rows = JSON.parse(request.batchData);
-    if (!Array.isArray(rows) || !rows.length) return true;
-    if (!previous.length && rows.length === 2 && rows[0] === 1 && rows[1] === 2) return true;
-    if (placeholders.length > 1 && rows.some((item) => !item || Array.isArray(item) || typeof item !== "object")) return true;
-    return rows.some((item) => item && !Array.isArray(item) && typeof item === "object"
-      && placeholders.some((name) => !batchValue(item, name).found));
+    return Array.isArray(rows) && (!rows.length || (rows.length === 2 && rows[0] === 1 && rows[1] === 2));
   } catch {
     return false;
   }
@@ -3629,7 +3638,7 @@ function batchValue(source, name) {
 }
 
 function variablesForBatchItem(item, placeholders, index) {
-  const variables = {};
+  const variables = Object.create(null);
   const missing = [];
   for (const name of placeholders) {
     const resolved = batchValue(item, name);

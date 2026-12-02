@@ -464,7 +464,7 @@ input[type="checkbox"] { width: 13px; height: 13px; margin: 0 0 0 5px; accent-co
 .response-empty { gap: 7px; color: #51565e; }
 .response-empty strong { color: #747a83; font-size: 14px; }
 .response-empty span { font-size: 12px; }
-.error-state { gap: 7px; padding: 24px; color: #65717a; text-align: center; transform: translateY(-24px); }
+.error-state { gap: 7px; padding: 24px; color: #65717a; text-align: center; transform: translateY(-32px); }
 .error-state-icon { margin-bottom: 3px; color: var(--red); }
 .error-state strong { color: var(--red); font-size: 15px; }
 .error-state-summary { max-width: 620px; font-size: 12px; line-height: 1.6; }

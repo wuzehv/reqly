@@ -48,14 +48,16 @@ Available tools:
 - `reqly_switch_environment`: switch the active workspace environment used by subsequent request runs
 - `reqly_create_collection`: create a collection
 - `reqly_create_subgroup`: create a second-level group that inherits its parent collection Pre-request script
-- `reqly_create_request`: create a request in a collection or subgroup with Query parameters, headers, JSON/Text/Form body, and an optional Post-response script
-- `reqly_update_request`: update selected fields of a saved request
+- `reqly_create_request`: create a request with Query parameters, headers, JSON/Text/Form body, an optional Post-response script, and optional batch data
+- `reqly_update_request`: update selected fields of a saved request, including its batch data
 - `reqly_delete_request`: delete a saved request by its ID
 - `reqly_list_script_templates`: list reusable Pre Script templates and their collection references
 - `reqly_create_script_template`: create a reusable Pre Script template
 - `reqly_update_script_template`: update a Pre Script template name or JavaScript
 - `reqly_bind_script_template`: bind or unbind a template on a top-level collection and configure placeholder sources
 - `reqly_run_request`: run a saved request with an optional `environmentId` and per-run variable overrides; without an ID it uses the active environment
+
+On request creation or update, put `{{name}}` in `params` or `body` and pass `batchData` as a JSON array. For example, use `"params": {"id": "{{id}}"}` with `"batchData": [101, 102]`. For multiple placeholders, provide a value for every name in each row, such as `"batchData": [{"id": 101, "region": "sg"}]`. Dotted names support flat keys and nested objects. Each dataset supports up to 500 rows, and `batchData: []` clears the saved dataset. Open the saved request in Reqly's batch runner to execute these rows.
 
 For environment-specific runs, MCP clients are instructed to call `reqly_list_environments`, switch once with `reqly_switch_environment`, and then call `reqly_run_request` without `environmentId`. Environment IDs must come from the list result and must not be guessed. Environment variables can be marked private in settings; list results completely omit private variables, including their names and values. MCP may create private variables, but private creation responses omit their names and values, and private variables cannot be updated through MCP.
 

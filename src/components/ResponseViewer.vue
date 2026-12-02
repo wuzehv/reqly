@@ -158,6 +158,14 @@ const displayedErrorMessage = computed(() => props.response
 );
 const requestErrorInsight = computed(() => {
   const message = displayedErrorMessage.value;
+  if (message.startsWith("未找到环境变量：")) {
+    return {
+      icon: CircleX,
+      title: "请求占位符缺少值",
+      summary: "部分占位符没有可用的值，请求已暂停发送。",
+      hint: "单次发送可填写参数值或在当前环境中设置对应变量。已配置批量数据时，可通过批量运行传入每一行的值。",
+    };
+  }
   if (/Pre Script|Pre-request|预请求脚本/i.test(message)) {
     return {
       icon: CircleX,
