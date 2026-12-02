@@ -1,11 +1,12 @@
-use std::{collections::HashSet, fs, path::PathBuf};
+use std::{collections::HashSet, fs, path::{Path, PathBuf}, sync::OnceLock};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 3;
+pub(crate) const SCHEMA_VERSION: i64 = 3;
+static ACTIVE_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub(crate) fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let directory = app
@@ -21,11 +22,19 @@ pub(crate) fn legacy_workspace_path(app: &AppHandle) -> Result<PathBuf, String> 
 }
 
 fn database_path(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app_data_dir(app)?.join("reqly.db"))
+    Ok(active_data_dir(app)?.join("reqly.db"))
+}
+
+pub(crate) fn active_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    ACTIVE_DATA_DIR.get().cloned().map_or_else(|| app_data_dir(app), Ok)
 }
 
 fn open(app: &AppHandle) -> Result<Connection, String> {
-    let connection = Connection::open(database_path(app)?).map_err(|error| error.to_string())?;
+    open_database(&database_path(app)?)
+}
+
+fn open_database(path: &Path) -> Result<Connection, String> {
+    let connection = Connection::open(path).map_err(|error| error.to_string())?;
     connection.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA foreign_keys = ON;
@@ -51,13 +60,27 @@ fn open(app: &AppHandle) -> Result<Connection, String> {
 }
 
 pub(crate) fn initialize(app: &AppHandle) -> Result<(), String> {
+    let root = app_data_dir(app)?;
+    let active = match fs::read_to_string(root.join("active-workspace")) {
+        Ok(id) => {
+            let id = Uuid::parse_str(id.trim()).map_err(|_| "无效的工作区标识")?;
+            let active = root.join("workspaces").join(id.to_string());
+            if !active.join("reqly.db").is_file() {
+                return Err("找不到已恢复的工作区数据库".into());
+            }
+            active
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => root.clone(),
+        Err(error) => return Err(error.to_string()),
+    };
+    let _ = ACTIVE_DATA_DIR.set(active.clone());
     let mut connection = open(app)?;
     let has_state = connection
         .query_row("SELECT 1 FROM workspace_state WHERE id = 1", [], |_| Ok(()))
         .optional()
         .map_err(|error| error.to_string())?
         .is_some();
-    if !has_state {
+    if !has_state && active == root {
         let legacy = legacy_workspace_path(app)?;
         if legacy.exists() {
             let backup = legacy.with_file_name("workspace.pre-sqlite-backup.json");
@@ -89,6 +112,75 @@ pub(crate) fn initialize(app: &AppHandle) -> Result<(), String> {
         )
         .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct WorkspaceSnapshot {
+    pub(crate) schema_version: i64,
+    pub(crate) workspace: Value,
+    pub(crate) deleted_requests: Vec<String>,
+}
+
+pub(crate) fn read_snapshot(app: &AppHandle) -> Result<WorkspaceSnapshot, String> {
+    let mut connection = open(app)?;
+    read_snapshot_from(&mut connection)
+}
+
+pub(crate) fn read_snapshot_from(connection: &mut Connection) -> Result<WorkspaceSnapshot, String> {
+    let snapshot = || -> Result<WorkspaceSnapshot, Box<dyn std::error::Error>> {
+        let connection = connection.unchecked_transaction()?;
+        let data: String = connection.query_row(
+            "SELECT data FROM workspace_state WHERE id=1", [], |row| row.get(0),
+        )?;
+        let mut workspace: Value = serde_json::from_str(&data)?;
+        for_each_container_mut(&mut workspace, |id, container| {
+            let load = || -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+                let mut query = connection.prepare(
+                    "SELECT d.data, i.id, i.name, i.method, i.url, i.archived, i.pinned
+                     FROM request_index i LEFT JOIN request_details d ON d.id=i.id
+                     WHERE i.container_id=?1 ORDER BY i.position",
+                )?;
+                let mut rows = query.query([id])?;
+                let mut requests = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let mut request: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
+                    let object = request.as_object_mut().ok_or("接口详情格式无效")?;
+                    for (index, key) in ["id", "name", "method", "url"].iter().enumerate() {
+                        object.insert((*key).into(), Value::String(row.get(index + 1)?));
+                    }
+                    object.insert("archived".into(), Value::Bool(row.get::<_, i64>(5)? != 0));
+                    object.insert("pinned".into(), Value::Bool(row.get::<_, i64>(6)? != 0));
+                    requests.push(request);
+                }
+                Ok(requests)
+            };
+            container["requests"] = Value::Array(load().map_err(|error| error.to_string())?);
+            container["requestsLoaded"] = Value::Bool(true);
+            Ok(())
+        })?;
+        let mut query = connection.prepare("SELECT id FROM deleted_requests ORDER BY id")?;
+        let deleted_requests = query.query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(WorkspaceSnapshot { schema_version: SCHEMA_VERSION, workspace, deleted_requests })
+    };
+    snapshot().map_err(|error| error.to_string())
+}
+
+pub(crate) fn write_snapshot(dir: &Path, snapshot: &WorkspaceSnapshot) -> Result<(), String> {
+    if !(1..=SCHEMA_VERSION).contains(&snapshot.schema_version) {
+        return Err("此备份的数据库版本不受支持".into());
+    }
+    let mut connection = open_database(&dir.join("reqly.db"))?;
+    save_with_connection(&mut connection, &snapshot.workspace)?;
+    let transaction = connection.transaction().map_err(|error| error.to_string())?;
+    for id in &snapshot.deleted_requests {
+        transaction.execute("INSERT INTO deleted_requests(id) VALUES(?1)", [id])
+            .map_err(|error| error.to_string())?;
+    }
+    transaction.execute("INSERT INTO metadata(key,value) VALUES('schema_version',?1)", [SCHEMA_VERSION.to_string()])
+        .map_err(|error| error.to_string())?;
+    transaction.commit().map_err(|error| error.to_string())?;
+    connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").map_err(|error| error.to_string())
 }
 
 fn migrate_index(connection: &mut Connection) -> Result<(), String> {
@@ -211,6 +303,7 @@ pub(crate) fn get_request(app: &AppHandle, request_id: &str) -> Result<Option<Va
 }
 
 pub(crate) fn save_request(app: &AppHandle, request: &Value) -> Result<(), String> {
+    crate::backup::ensure_no_pending_restore()?;
     let id = request["id"].as_str().ok_or("request id is required")?;
     let mut connection = open(app)?;
     let transaction = connection
@@ -247,6 +340,7 @@ pub(crate) fn save_request(app: &AppHandle, request: &Value) -> Result<(), Strin
 }
 
 pub(crate) fn delete_request(app: &AppHandle, request_id: &str) -> Result<Option<Value>, String> {
+    crate::backup::ensure_no_pending_restore()?;
     let mut connection = open(app)?;
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -321,6 +415,7 @@ pub(crate) fn delete_request(app: &AppHandle, request_id: &str) -> Result<Option
 }
 
 pub(crate) fn save_workspace(app: &AppHandle, workspace: &Value) -> Result<(), String> {
+    crate::backup::ensure_no_pending_restore()?;
     let mut connection = open(app)?;
     save_with_connection(&mut connection, workspace)
 }
@@ -374,6 +469,7 @@ pub(crate) fn import_artifact<F>(
 where
     F: FnMut(u8, &str),
 {
+    crate::backup::ensure_no_pending_restore()?;
     progress(5, "正在读取导入文件");
     let content = fs::read_to_string(path).map_err(|error| error.to_string())?;
     progress(20, "正在解析 JSON");

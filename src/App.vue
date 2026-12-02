@@ -7,6 +7,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import ResponseViewer from "./components/ResponseViewer.vue";
 import ScriptEditor from "./components/ScriptEditor.vue";
+import WorkspaceBackups from "./components/WorkspaceBackups.vue";
 import {
   AlertTriangle,
   Archive,
@@ -242,7 +243,7 @@ const environmentDraftName = ref("");
 const subNamespaceParent = ref("");
 const subNamespaceDraft = ref("");
 const collapsedNamespaces = reactive({});
-const collapsedSettings = reactive({ theme: true, accent: true, mcp: true, proxy: true, variables: false, about: true });
+const collapsedSettings = reactive({ theme: true, accent: true, mcp: true, proxy: true, variables: false, backups: true, about: true });
 const appVersion = ref("");
 const updaterState = reactive({
   checking: false,
@@ -273,6 +274,7 @@ const resizingConsole = ref(false);
 const resizingSettings = ref(false);
 const resizingTemplateList = ref(false);
 const requestSessions = new Map();
+const restoredTabSummaries = new Map();
 const requestDetails = reactive(new Map());
 const loadingRequestGroups = reactive(new Set());
 const requestGroupLoadPromises = new Map();
@@ -283,6 +285,9 @@ let saveTimer;
 let noticeTimer;
 let importProgressTimer;
 const requestSaveTimers = new Map();
+const dirtyRequestDetails = new Map();
+let workspaceWriteQueue = Promise.resolve();
+const backupBusy = ref(false);
 let stopWorkspaceListener;
 let stopRequestDetailListener;
 let stopRequestDeletedListener;
@@ -411,6 +416,7 @@ function openSettings() {
 }
 
 function closeSettingsFromBackdrop(event) {
+  if (backupBusy.value) return;
   if (event.target !== event.currentTarget) return;
   const panel = event.currentTarget.querySelector(".settings-panel");
   if (!panel || event.clientX >= panel.getBoundingClientRect().left - SETTINGS_BACKDROP_SAFE_WIDTH) return;
@@ -719,7 +725,7 @@ function requestTabWidth(name) {
 }
 
 function requestTabData(id) {
-  const request = requestDetails.get(id) || findRequestLocation(id)?.request;
+  const request = requestDetails.get(id) || findRequestLocation(id)?.request || restoredTabSummaries.get(id);
   const name = request?.name || "加载中…";
   return {
     id,
@@ -1199,6 +1205,10 @@ async function removeSubgroup(collection, group) {
   if (requestIds.includes(workspace.selectedRequestId)) selectFirstRequest(nextOpenRequestId);
   requestIds.forEach((id) => {
     requestSessions.delete(id);
+    restoredTabSummaries.delete(id);
+    dirtyRequestDetails.delete(id);
+    clearTimeout(requestSaveTimers.get(id));
+    requestSaveTimers.delete(id);
     requestDetails.delete(id);
   });
 }
@@ -1771,6 +1781,7 @@ function purgeDeletedRequestState(requestIds) {
   const nextOpenRequestId = removeOpenRequestTabs([...removed]);
   for (const id of removed) {
     requestSessions.delete(id);
+    dirtyRequestDetails.delete(id);
     requestDetails.delete(id);
     sendingRequestIds.delete(id);
     const timer = requestSaveTimers.get(id);
@@ -3767,23 +3778,108 @@ function formatLogArg(value) {
   }
 }
 
-async function persist() {
+function queueWorkspaceWrite(command, args) {
+  const write = workspaceWriteQueue.then(() => invoke(command, args));
+  workspaceWriteQueue = write.catch(() => {});
+  return write;
+}
+
+async function persist(throwOnError = false) {
   saveState.value = "saving";
   const snapshot = cloneData(workspace);
   try {
-    if (isTauri()) await invoke("save_workspace", { workspace: snapshot });
+    if (isTauri()) await queueWorkspaceWrite("save_workspace", { workspace: snapshot });
     else localStorage.setItem("reqly-workspace", JSON.stringify(snapshot));
     saveState.value = "saved";
   } catch (error) {
     saveState.value = "error";
     errorMessage.value = `保存失败：${formatError(error)}`;
+    if (throwOnError === true) throw error;
+  }
+}
+
+async function saveDirtyRequest(id, snapshot) {
+  await queueWorkspaceWrite("save_request", { request: snapshot });
+  if (dirtyRequestDetails.get(id) === snapshot) {
+    dirtyRequestDetails.delete(id);
+  }
+}
+
+async function prepareWorkspaceBackup() {
+  if (sendingRequestIds.size || batchRunning.value || importingArtifact.value || curlImporting.value) {
+    throw new Error("请等待正在执行的请求或导入结束");
+  }
+  await nextTick();
+  clearTimeout(saveTimer);
+  requestSaveTimers.forEach((timer) => clearTimeout(timer));
+  requestSaveTimers.clear();
+  const updates = [...dirtyRequestDetails];
+  await workspaceWriteQueue;
+  await persist(true);
+  for (const [id, snapshot] of updates) {
+    if (dirtyRequestDetails.get(id) === snapshot) await saveDirtyRequest(id, snapshot);
+  }
+  saveCurrentRequestSession();
+  return cloneData({
+    openRequestIds: openRequestIds.value,
+    visibleRequestIds: visibleRequestIds.value,
+    recentRequestIds: recentRequestIds.value,
+    requestSessions: [...requestSessions],
+    scriptLogs: JSON.parse(stringifyObject(scriptLogs.value)),
+    consoleOpen: consoleOpen.value,
+    consoleUnread: consoleUnread.value,
+    collapsedSettings,
+  });
+}
+
+async function restoreWorkspaceSession() {
+  const session = await invoke("take_restored_session");
+  if (!session || typeof session !== "object") return;
+  const validIds = new Set(Array.isArray(session.requestIds) ? session.requestIds : []);
+  const restoreIds = (ids, valid = validIds) => Array.isArray(ids)
+    ? [...new Set(ids.filter((id) => valid.has(id)))].slice(0, OPEN_REQUEST_LIMIT)
+    : [];
+  openRequestIds.value = restoreIds(session.openRequestIds);
+  if (validIds.has(workspace.selectedRequestId) && !openRequestIds.value.includes(workspace.selectedRequestId)) {
+    openRequestIds.value = [...openRequestIds.value.slice(-(OPEN_REQUEST_LIMIT - 1)), workspace.selectedRequestId];
+  }
+  const openIds = new Set(openRequestIds.value);
+  if (Array.isArray(session.openTabs)) {
+    for (const tab of session.openTabs) {
+      if (openIds.has(tab?.id)) restoredTabSummaries.set(tab.id, tab);
+    }
+  }
+  visibleRequestIds.value = restoreIds(session.visibleRequestIds, openIds);
+  recentRequestIds.value = restoreIds(session.recentRequestIds, openIds);
+  addVisibleRequestTab(workspace.selectedRequestId);
+  if (Array.isArray(session.requestSessions)) {
+    for (const entry of session.requestSessions) {
+      if (!Array.isArray(entry) || !validIds.has(entry[0]) || !entry[1] || typeof entry[1] !== "object") continue;
+      requestSessions.set(entry[0], entry[1]);
+    }
+  }
+  const selected = requestSessions.get(workspace.selectedRequestId);
+  if (selected) {
+    response.value = selected.response || null;
+    errorMessage.value = selected.errorMessage || "";
+    activeTab.value = selected.activeTab || initialRequestTab(selectedRequest.value);
+    responseTab.value = selected.responseTab || "body";
+    batchResults.value = Array.isArray(selected.batchResults) ? selected.batchResults : [];
+    selectedBatchResultId.value = selected.selectedBatchResultId || "";
+    batchResponseTab.value = selected.batchResponseTab || "body";
+  }
+  if (Array.isArray(session.scriptLogs)) scriptLogs.value = session.scriptLogs.slice(-500);
+  consoleOpen.value = Boolean(session.consoleOpen);
+  if (Number.isSafeInteger(session.consoleUnread)) consoleUnread.value = session.consoleUnread;
+  for (const key of Object.keys(collapsedSettings)) {
+    if (typeof session.collapsedSettings?.[key] === "boolean") collapsedSettings[key] = session.collapsedSettings[key];
   }
 }
 
 watch(
   workspace,
   () => {
-    if (!ready.value || suppressWorkspaceSave > 0) return;
+    if (!ready.value || backupBusy.value || suppressWorkspaceSave > 0) return;
     saveState.value = "dirty";
     clearTimeout(saveTimer);
     saveTimer = window.setTimeout(persist, 500);
@@ -3859,17 +3955,18 @@ watch(
     const location = findRequestLocation(request.id);
     if (location) Object.assign(location.request, requestSummary(request));
     saveState.value = "dirty";
+    const snapshot = cloneData(request);
+    dirtyRequestDetails.set(request.id, snapshot);
     clearTimeout(requestSaveTimers.get(request.id));
     const timer = window.setTimeout(async () => {
+      requestSaveTimers.delete(request.id);
       try {
         saveState.value = "saving";
-        await invoke("save_request", { request: cloneData(request) });
+        await saveDirtyRequest(request.id, snapshot);
         saveState.value = "saved";
       } catch (error) {
         saveState.value = "error";
         errorMessage.value = `保存接口失败：${formatError(error)}`;
-      } finally {
-        requestSaveTimers.delete(request.id);
       }
     }, 500);
     requestSaveTimers.set(request.id, timer);
@@ -3886,6 +3983,10 @@ watch(
 
 function handleKeydown(event) {
   if (!ready.value) return;
+  if (backupBusy.value) {
+    if ((event.ctrlKey || event.metaKey) && ["s", "enter", "tab"].includes(event.key.toLowerCase())) event.preventDefault();
+    return;
+  }
   const modifierKey = event.ctrlKey || event.metaKey;
   const requestTabShortcutBlocked = confirmDialog.open || settingsOpen.value || batchOpen.value || curlImportOpen.value;
   if (modifierKey && !event.altKey && !requestTabShortcutBlocked && event.key === "Tab") {
@@ -3998,6 +4099,13 @@ onMounted(async () => {
     openRequestIds.value = workspace.selectedRequestId ? [workspace.selectedRequestId] : [];
     visibleRequestIds.value = [...openRequestIds.value];
     recentRequestIds.value = [...openRequestIds.value];
+    if (desktop) {
+      try {
+        await restoreWorkspaceSession();
+      } catch (error) {
+        showNotice(`恢复页签会话失败：${formatError(error)}`);
+      }
+    }
     await nextTick();
     ready.value = true;
   } catch (error) {
@@ -4088,6 +4196,10 @@ onMounted(async () => {
       stopMcpRequestListener = await listen("mcp-run-request", (event) => {
         mcpRequestQueue = mcpRequestQueue.catch(() => {}).then(async () => {
           const { callId, requestId, variables, environmentId } = event.payload;
+          if (backupBusy.value) {
+            await invoke("complete_mcp_request", { callId, result: null, error: "正在处理工作区备份" });
+            return;
+          }
           try {
             const result = await executeMcpRequest({ requestId, variables, environmentId });
             await invoke("complete_mcp_request", { callId, result, error: null });
@@ -4151,7 +4263,7 @@ onBeforeUnmount(() => {
     </template>
   </div>
   <div v-else class="app-shell" :class="`theme-${workspace.appearance.mode}`" :style="{ '--accent': workspace.appearance.accent }">
-    <header class="topbar">
+    <header class="topbar" :inert="backupBusy">
       <div class="brand"><span class="brand-mark">R</span><span>Reqly</span></div>
       <div class="topbar-actions">
         <button v-if="environmentMenuOpen && !settingsOpen" class="environment-menu-backdrop" aria-label="关闭环境菜单" @click="environmentMenuOpen = false"></button>
@@ -4197,7 +4309,7 @@ onBeforeUnmount(() => {
     </div>
     <div v-if="noticeMessage" class="app-notice" :class="{ 'with-update': updateNoticeVisible }"><AlertTriangle :size="16" /><span>{{ noticeMessage }}</span></div>
 
-    <div class="workspace-layout" :style="{ '--sidebar-width': `${workspace.appearance.sidebarWidth || 252}px` }">
+    <div class="workspace-layout" :inert="backupBusy" :style="{ '--sidebar-width': `${workspace.appearance.sidebarWidth || 252}px` }">
       <aside class="sidebar" :class="{ 'sidebar-compact': sidebarCompact, 'sidebar-hide-counts': sidebarHideCounts }">
         <button v-if="sidebarActionMenuKey" class="sidebar-action-menu-backdrop" aria-label="关闭操作菜单" @click="closeSidebarMenu"></button>
         <div class="sidebar-heading">
@@ -4970,16 +5082,16 @@ onBeforeUnmount(() => {
     <div v-if="settingsOpen" class="modal-backdrop" @click="closeSettingsFromBackdrop">
       <div class="settings-resizer" title="拖动调整设置面板宽度" @pointerdown="startSettingsResize"></div>
       <section class="settings-panel" :style="{ width: `${workspace.appearance.settingsWidth || 520}px` }">
-        <header><div><span class="eyebrow">WORKSPACE</span><h2>设置</h2></div><button class="icon-button" title="关闭" @click="settingsOpen = false"><X :size="19" /></button></header>
+        <header><div><span class="eyebrow">WORKSPACE</span><h2>设置</h2></div><button class="icon-button" title="关闭" :disabled="backupBusy" @click="settingsOpen = false"><X :size="19" /></button></header>
         <div class="settings-content">
-          <div class="setting-section" :class="{ collapsed: collapsedSettings.theme }">
+          <div class="setting-section" :inert="backupBusy" :class="{ collapsed: collapsedSettings.theme }">
             <div class="setting-title"><button class="setting-title-toggle" @click="collapsedSettings.theme = !collapsedSettings.theme"><ChevronRight v-if="collapsedSettings.theme" :size="16" /><ChevronDown v-else :size="16" /><div><h3>主题模式</h3><p>默认使用柔和浅色主题</p></div></button></div>
             <div v-if="!collapsedSettings.theme" class="theme-mode-control">
               <button :class="{ active: workspace.appearance.mode === 'light' }" @click="workspace.appearance.mode = 'light'"><Sun :size="16" />浅色</button>
               <button :class="{ active: workspace.appearance.mode === 'dark' }" @click="workspace.appearance.mode = 'dark'"><Moon :size="16" />深色</button>
             </div>
           </div>
-          <div class="setting-section" :class="{ collapsed: collapsedSettings.accent }">
+          <div class="setting-section" :inert="backupBusy" :class="{ collapsed: collapsedSettings.accent }">
             <div class="setting-title"><button class="setting-title-toggle" @click="collapsedSettings.accent = !collapsedSettings.accent"><ChevronRight v-if="collapsedSettings.accent" :size="16" /><ChevronDown v-else :size="16" /><div><h3>主题色</h3><p>不会改变请求方法的语义颜色</p></div></button></div>
             <div v-if="!collapsedSettings.accent" class="color-picker-row">
               <button
@@ -4997,7 +5109,7 @@ onBeforeUnmount(() => {
               </label>
             </div>
           </div>
-          <div class="setting-section" :class="{ collapsed: collapsedSettings.mcp }">
+          <div class="setting-section" :inert="backupBusy" :class="{ collapsed: collapsedSettings.mcp }">
             <div class="setting-title">
               <button class="setting-title-toggle" @click="collapsedSettings.mcp = !collapsedSettings.mcp"><ChevronRight v-if="collapsedSettings.mcp" :size="16" /><ChevronDown v-else :size="16" /><div><h3>MCP 服务</h3><p>允许本机 AI 客户端管理分组、创建并调用接口</p></div></button>
               <label class="switch" @click.stop><input v-model="workspace.mcp.enabled" type="checkbox" :disabled="mcpRuntime.applying" @change="applyMcpConfig" /><span></span></label>
@@ -5025,7 +5137,7 @@ onBeforeUnmount(() => {
             <div v-if="mcpRuntime.error" class="mcp-setting-error">{{ mcpRuntime.error }}</div>
             </template>
           </div>
-          <div class="setting-section" :class="{ collapsed: collapsedSettings.proxy }">
+          <div class="setting-section" :inert="backupBusy" :class="{ collapsed: collapsedSettings.proxy }">
             <div class="setting-title"><button class="setting-title-toggle" @click="collapsedSettings.proxy = !collapsedSettings.proxy"><ChevronRight v-if="collapsedSettings.proxy" :size="16" /><ChevronDown v-else :size="16" /><div><h3>网络代理</h3><p>HTTP 与 HTTPS 请求均通过此代理发送</p></div></button><label class="switch" @click.stop><input v-model="workspace.proxy.enabled" type="checkbox" /><span></span></label></div>
             <template v-if="!collapsedSettings.proxy">
             <label class="field"><span>代理地址</span><input v-model="workspace.proxy.url" :disabled="!workspace.proxy.enabled" placeholder="http://127.0.0.1:7890" /></label>
@@ -5035,7 +5147,7 @@ onBeforeUnmount(() => {
             </div>
             </template>
           </div>
-          <div class="setting-section variables-section" :class="{ collapsed: collapsedSettings.variables }">
+          <div class="setting-section variables-section" :inert="backupBusy" :class="{ collapsed: collapsedSettings.variables }">
             <div class="setting-title"><button class="setting-title-toggle" @click="collapsedSettings.variables = !collapsedSettings.variables"><ChevronRight v-if="collapsedSettings.variables" :size="16" /><ChevronDown v-else :size="16" /><div><h3>环境变量</h3><p>公开变量可由 MCP 读取，隐私变量仅在 Reqly 内使用</p></div></button></div>
             <div v-if="!collapsedSettings.variables" class="variable-tree">
               <div class="environment-manager">
@@ -5109,7 +5221,11 @@ onBeforeUnmount(() => {
 
             </div>
           </div>
-          <div class="setting-section" :class="{ collapsed: collapsedSettings.about }">
+          <div class="setting-section" :class="{ collapsed: collapsedSettings.backups }">
+            <div class="setting-title"><button class="setting-title-toggle" :disabled="backupBusy" @click="collapsedSettings.backups = !collapsedSettings.backups"><ChevronRight v-if="collapsedSettings.backups" :size="16" /><ChevronDown v-else :size="16" /><div><h3>数据与备份</h3><p>创建工作区快照或迁移全部数据</p></div></button></div>
+            <WorkspaceBackups v-if="!collapsedSettings.backups" v-model:busy="backupBusy" :desktop="isTauri()" :prepare="prepareWorkspaceBackup" />
+          </div>
+          <div class="setting-section" :inert="backupBusy" :class="{ collapsed: collapsedSettings.about }">
             <div class="setting-title"><button class="setting-title-toggle" @click="collapsedSettings.about = !collapsedSettings.about"><ChevronRight v-if="collapsedSettings.about" :size="16" /><ChevronDown v-else :size="16" /><div><h3>关于与更新</h3><p>检查并安装最新版本</p></div></button></div>
             <template v-if="!collapsedSettings.about">
               <div class="about-section">
@@ -5164,7 +5280,7 @@ onBeforeUnmount(() => {
       </form>
     </div>
 
-    <section v-if="consoleOpen" class="global-console" :style="{ height: `${workspace.appearance.consoleHeight || 300}px` }">
+    <section v-if="consoleOpen" class="global-console" :inert="backupBusy" :style="{ height: `${workspace.appearance.consoleHeight || 300}px` }">
       <div class="console-resizer" title="拖动调整 Console 高度" @pointerdown="startConsoleResize" @dblclick="workspace.appearance.consoleHeight = 300"></div>
       <header>
         <div><Terminal :size="16" /><strong>Console</strong><span>{{ scriptLogs.length }} 条</span></div>

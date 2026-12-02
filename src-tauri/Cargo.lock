@@ -3107,11 +3107,14 @@ name = "reqly"
 version = "1.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "curl",
  "dbus",
+ "flate2",
  "http",
  "if-addrs",
  "mime_guess",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3121,8 +3124,10 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-process",
  "tauri-plugin-updater",
+ "tempfile",
  "tokio",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

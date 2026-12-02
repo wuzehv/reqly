@@ -12,6 +12,7 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod backup;
 mod mcp;
 mod storage;
 
@@ -157,7 +158,7 @@ fn cookie_jar_path(app: &AppHandle, scope: &str) -> Result<PathBuf, String> {
     if file_name.is_empty() {
         return Err("Cookie 作用域无效".into());
     }
-    let directory = storage::app_data_dir(app)?.join("cookies");
+    let directory = storage::active_data_dir(app)?.join("cookies");
     fs::create_dir_all(&directory).map_err(|error| format!("创建 Cookie 存储目录失败：{error}"))?;
     Ok(directory.join(format!("{file_name}.txt")))
 }
@@ -304,6 +305,8 @@ fn execute_request_blocking(
     input: RequestInput,
     cookie_path: Option<PathBuf>,
 ) -> Result<ResponseOutput, String> {
+    backup::ensure_no_pending_restore()?;
+    let _maintenance = backup::COOKIE_ACCESS.try_read().map_err(|_| "正在备份工作区")?;
     let method = Method::from_bytes(input.method.as_bytes()).map_err(|error| error.to_string())?;
     let uses_proxy = input.proxy.enabled;
     let cookie_lock = cookie_path.as_deref().map(cookie_jar_lock).transpose()?;
@@ -635,6 +638,8 @@ async fn get_public_ip(proxy: ProxyConfig) -> Result<PublicIpOutput, String> {
 
 #[tauri::command]
 fn clear_cookie_scope(app: AppHandle, scope: String) -> Result<(), String> {
+    backup::ensure_no_pending_restore()?;
+    let _maintenance = backup::COOKIE_ACCESS.try_read().map_err(|_| "正在备份工作区")?;
     let path = cookie_jar_path(&app, scope.trim())?;
     let lock = cookie_jar_lock(&path)?;
     let _guard = lock.lock().map_err(|_| "Cookie 存储锁不可用".to_string())?;
@@ -690,6 +695,8 @@ pub fn run() {
             locate_request,
             search_requests,
             save_request,
+            backup::workspace_backup,
+            backup::take_restored_session,
             send_request,
             get_public_ip,
             clear_cookie_scope,

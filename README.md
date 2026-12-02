@@ -66,3 +66,11 @@ The MCP server is accessible on the local network and does not currently require
 The desktop application stores data in `reqly.db`, an embedded SQLite database in the Tauri application data directory. On the first upgraded launch, an existing `workspace.json` is imported in a transaction and copied to `workspace.pre-sqlite-backup.json`; the original JSON file is not deleted.
 
 The UI loads collection and request summaries at startup and fetches full request details only when a request is selected. Browser-only development mode continues to use the `reqly-workspace` localStorage entry.
+
+## Workspace Snapshots
+
+In the desktop app, open **设置 → 数据与备份** to create a local snapshot or export an encrypted `.reqly-backup` file. Import the file on another machine, enter its password, review the contents, and confirm the restore. Reqly creates a rollback snapshot of the current workspace before restarting into the restored one.
+
+Snapshots include collections and request details, scripts, environment variables, proxy and MCP settings, appearance, Cookies, open request tabs, and available session history. Readable local files referenced by absolute paths in Binary and Form Data fields are copied into the package and relinked after restore. Missing or unresolved attachments are listed in the restore preview.
+
+Migration files use password-based AES-256-GCM encryption. Local snapshots and rollback snapshots are stored in the app data directory and contain the original credentials and Cookies. A backup is limited to 256 MiB of uncompressed data, including up to 128 MiB of attachment and Cookie contents.

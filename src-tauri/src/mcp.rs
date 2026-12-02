@@ -43,6 +43,10 @@ pub(crate) struct McpStatus {
 }
 
 impl McpManager {
+    pub(crate) fn lock_workspace_for_backup(&self) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+        self.workspace_mutations.clone().try_lock_owned().map_err(|_| "请等待 MCP 完成工作区操作".into())
+    }
+
     pub(crate) async fn configure(
         &self,
         app: AppHandle,
