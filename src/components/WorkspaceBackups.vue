@@ -23,6 +23,7 @@ const error = ref("");
 const restartPending = ref(false);
 const pendingAction = ref("");
 const restarting = ref(false);
+const isDev = import.meta.env.DEV;
 const minPasswordLength = 8;
 const passwordLength = computed(() => [...password.value].length);
 const meetsExportPasswordLength = computed(() => passwordLength.value >= minPasswordLength);
@@ -165,7 +166,7 @@ function restore() {
     await command("restore", { ...sourceArgs(), fingerprint: preview.value.fingerprint, session: await props.prepare() });
     restartPending.value = true;
     resetForm();
-    await restart();
+    if (!isDev) await restart();
   });
 }
 
@@ -177,8 +178,9 @@ onMounted(() => {
 <template>
   <div v-if="desktop" class="workspace-backups">
     <template v-if="restartPending">
-      <p role="status">已保存当前工作区的回滚快照。重启后将打开备份中的工作区。</p>
-      <button type="button" class="primary-button" :disabled="restarting" @click="restart">
+      <p v-if="isDev" role="status">已保存回滚快照。请关闭开发窗口，重新运行 <span class="backup-dev-command">npm run tauri -- dev</span> 以打开恢复后的工作区。</p>
+      <p v-else role="status">已保存当前工作区的回滚快照。重启后将打开备份中的工作区。</p>
+      <button v-if="!isDev" type="button" class="primary-button" :disabled="restarting" @click="restart">
         <span v-if="restarting" class="backup-spinner" aria-hidden="true"></span>
         {{ restarting ? "正在重启…" : "重启 Reqly" }}
       </button>
@@ -237,7 +239,7 @@ onMounted(() => {
           <summary>{{ preview.missingAttachments.length }} 个附件需要重新选择</summary>
           <ul><li v-for="path in preview.missingAttachments" :key="path">{{ path }}</li></ul>
         </details>
-        <p>确认后会自动为当前工作区创建回滚快照。快照保存成功后才会覆盖工作区并重启。</p>
+        <p>确认后会自动为当前工作区创建回滚快照。快照保存成功后才会覆盖工作区。{{ isDev ? "开发版需要重新启动开发服务。" : "应用将自动重启。" }}</p>
         <div class="backup-actions">
           <button type="button" class="dialog-button danger-confirm" :disabled="busy" @click="restore">
             <span v-if="pendingAction === 'restore'" class="backup-spinner" aria-hidden="true"></span>
@@ -290,6 +292,7 @@ onMounted(() => {
 .backup-delete-confirm { flex: 1 0 100%; }
 .backup-row span { color: var(--muted); }
 .workspace-backups .backup-error { color: var(--red); }
+.backup-dev-command { color: var(--text); font-weight: 600; }
 .backup-password-hint { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; }
 .backup-password-valid { color: var(--status-success, var(--green)); }
 .workspace-backups .dialog-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
