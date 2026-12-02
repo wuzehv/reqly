@@ -266,7 +266,14 @@ const requestErrorInsight = computed(() => {
     icon: CircleX,
     title: "请求失败",
     summary: "请求未能发出或未能取得任何响应。",
-    hint: "可能原因：请求地址或参数无效、网络不可用、服务未启动、代理/VPN 配置异常、Pre Script 执行失败，或本地请求资源不可用。",
+    causes: [
+      "请求地址或参数无效",
+      "Pre Script 执行失败",
+      "网络不可用",
+      "服务未启动",
+      "代理 / VPN 配置异常",
+      "本地请求资源不可用",
+    ],
   };
 });
 const jsonHasContainers = computed(() =>
@@ -438,9 +445,15 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleEscape));
     <div v-if="errorMessage && !response" class="error-state">
       <component :is="requestErrorInsight.icon" class="error-state-icon" :size="30" />
       <strong>{{ requestErrorInsight.title }}</strong>
-      <span class="error-state-summary">{{ requestErrorInsight.summary }}</span>
-      <p v-if="requestErrorInsight.hint" class="error-state-hint">{{ requestErrorInsight.hint }}</p>
+      <span v-if="requestErrorInsight.summary" class="error-state-summary">{{ requestErrorInsight.summary }}</span>
       <code class="error-state-details">{{ displayedErrorMessage }}</code>
+      <p v-if="requestErrorInsight.hint" class="error-state-hint">{{ requestErrorInsight.hint }}</p>
+      <div v-if="requestErrorInsight.causes" class="error-state-causes">
+        <span class="error-state-causes-label">可能原因</span>
+        <ul role="list" aria-label="可能原因">
+          <li v-for="cause in requestErrorInsight.causes" :key="cause">{{ cause }}</li>
+        </ul>
+      </div>
     </div>
     <template v-else-if="response">
       <div v-if="activeTab === 'body' && responseFormat === 'json' && parsedResponseJson.valid" class="response-json-tree">

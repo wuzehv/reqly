@@ -4346,7 +4346,7 @@ onBeforeUnmount(() => {
         <label class="search-box"><Search :size="15" /><input v-model="searchText" placeholder="搜索请求" /></label>
         <div class="collection-list">
           <section v-for="collection in filteredCollections" :key="collection.id" class="collection" :class="{ 'has-selected-request': collectionRequests(collection).some((request) => request.id === workspace.selectedRequestId), 'generated-collection': isGeneratedCollection(collection) }">
-            <div class="collection-row" @click="toggleCollectionFromRow($event, collection)">
+            <div class="collection-row" :title="collection.name" @click="toggleCollectionFromRow($event, collection)">
               <span class="collapse-button" aria-hidden="true">
                 <ChevronDown v-if="collection.expanded" :size="15" /><ChevronRight v-else :size="15" />
               </span>
@@ -4390,6 +4390,7 @@ onBeforeUnmount(() => {
               <div
                 v-for="request in activeRequests(collection)"
                 :key="request.id"
+                :title="request.name"
                 class="request-item"
                 :class="{ active: request.id === workspace.selectedRequestId, pinned: request.pinned, dragging: draggedRequest?.requestId === request.id, 'drop-before': requestDropTarget.id === request.id && requestDropTarget.position === 'before', 'drop-after': requestDropTarget.id === request.id && requestDropTarget.position === 'after' }"
                 :data-group-id="collection.id"
@@ -4430,6 +4431,7 @@ onBeforeUnmount(() => {
                   <div
                     v-for="request in archivedRequests(collection)"
                     :key="request.id"
+                    :title="request.name"
                     class="request-item archived"
                     :class="{ active: request.id === workspace.selectedRequestId }"
                     role="button"
@@ -4452,7 +4454,7 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <section v-for="group in collection.groups" :key="group.id" class="subcollection" :class="{ active: group.requests.some((request) => request.id === workspace.selectedRequestId) }">
-                <div class="subcollection-row" @click="toggleSubgroupFromRow($event, group)">
+                <div class="subcollection-row" :title="group.name" @click="toggleSubgroupFromRow($event, group)">
                   <span class="collapse-button" aria-hidden="true"><ChevronDown v-if="group.expanded" :size="15" /><ChevronRight v-else :size="15" /></span>
                   <Folder :size="16" class="folder-icon" />
                   <input
@@ -4487,6 +4489,7 @@ onBeforeUnmount(() => {
                   <div
                     v-for="request in activeRequests(group)"
                     :key="request.id"
+                    :title="request.name"
                     class="request-item"
                     :class="{ active: request.id === workspace.selectedRequestId, pinned: request.pinned, dragging: draggedRequest?.requestId === request.id, 'drop-before': requestDropTarget.id === request.id && requestDropTarget.position === 'before', 'drop-after': requestDropTarget.id === request.id && requestDropTarget.position === 'after' }"
                     :data-group-id="group.id"
@@ -4521,7 +4524,7 @@ onBeforeUnmount(() => {
                       <Archive :size="13" /><span>归档</span><span class="archive-count">{{ archivedRequests(group).length }}</span>
                     </button>
                     <div v-if="group.archiveExpanded || searchText.trim()" class="archive-list">
-                      <div v-for="request in archivedRequests(group)" :key="request.id" class="request-item archived" :class="{ active: request.id === workspace.selectedRequestId }" role="button" tabindex="0" @click="selectRequest(request)" @keydown.enter.prevent="selectRequest(request)">
+                      <div v-for="request in archivedRequests(group)" :key="request.id" :title="request.name" class="request-item archived" :class="{ active: request.id === workspace.selectedRequestId }" role="button" tabindex="0" @click="selectRequest(request)" @keydown.enter.prevent="selectRequest(request)">
                         <span class="method-label" :class="methodClass(request.method)">{{ request.method }}</span>
                         <span class="request-item-name"><span><span v-for="(part, index) in sidebarNameParts(request.name)" :key="index" :class="{ 'sidebar-caps': isSidebarCapsPart(part) }">{{ part }}</span></span></span>
                         <span class="request-actions">
