@@ -17,6 +17,7 @@ const source = ref(null);
 const preview = ref(null);
 const deleteTarget = ref(null);
 const password = ref("");
+const importPasswordError = ref("");
 const notice = ref("");
 const error = ref("");
 const restartPending = ref(false);
@@ -45,7 +46,9 @@ async function perform(action, work) {
   try {
     await work();
   } catch (reason) {
-    error.value = reason?.message || String(reason);
+    const message = reason?.message || String(reason);
+    if (action === "inspectImport") importPasswordError.value = message;
+    else error.value = message;
   } finally {
     pendingAction.value = "";
     if (!restartPending.value) emit("update:busy", false);
@@ -55,6 +58,7 @@ async function perform(action, work) {
 function resetForm(nextMode = "") {
   mode.value = nextMode;
   password.value = "";
+  importPasswordError.value = "";
   source.value = null;
   preview.value = null;
   deleteTarget.value = null;
@@ -138,6 +142,7 @@ function sourceArgs() {
 function inspectImport() {
   if (!password.value) return;
   return perform("inspectImport", async () => {
+    importPasswordError.value = "";
     preview.value = await command("inspect", sourceArgs());
   });
 }
@@ -172,7 +177,7 @@ onMounted(() => {
 <template>
   <div v-if="desktop" class="workspace-backups">
     <template v-if="restartPending">
-      <p role="status">恢复已准备就绪，重启后将打开备份中的工作区。</p>
+      <p role="status">已保存当前工作区的回滚快照。重启后将打开备份中的工作区。</p>
       <button type="button" class="primary-button" :disabled="restarting" @click="restart">
         <span v-if="restarting" class="backup-spinner" aria-hidden="true"></span>
         {{ restarting ? "正在重启…" : "重启 Reqly" }}
@@ -197,13 +202,23 @@ onMounted(() => {
       <form v-if="mode && !preview" class="backup-panel" @submit.prevent="mode === 'export' ? exportBackup() : inspectImport()">
         <label class="field">
           <span>{{ mode === "export" ? "设置迁移包密码" : "迁移包密码" }}</span>
-          <input v-model="password" type="password" :autocomplete="mode === 'export' ? 'new-password' : 'off'" :disabled="busy" aria-describedby="backup-password-hint" required />
+          <input
+            v-model="password"
+            type="password"
+            :autocomplete="mode === 'export' ? 'new-password' : 'off'"
+            :disabled="busy"
+            :aria-describedby="importPasswordError ? 'backup-password-error' : 'backup-password-hint'"
+            :aria-invalid="Boolean(importPasswordError)"
+            required
+            @input="importPasswordError = ''"
+          />
         </label>
         <p v-if="mode === 'export'" id="backup-password-hint" class="backup-password-hint">
           <span>至少 {{ minPasswordLength }} 个字符。</span>
           <span v-if="meetsExportPasswordLength" class="backup-password-valid">已达到最低长度</span>
           <span v-else>{{ passwordLength }} / {{ minPasswordLength }}</span>
         </p>
+        <p v-else-if="importPasswordError" id="backup-password-error" class="backup-error" role="alert">{{ importPasswordError }}</p>
         <p v-else id="backup-password-hint">请输入导出迁移包时设置的密码。</p>
         <div class="backup-actions">
           <button type="submit" class="primary-button" :disabled="busy || !canSubmitPassword">
@@ -222,11 +237,11 @@ onMounted(() => {
           <summary>{{ preview.missingAttachments.length }} 个附件需要重新选择</summary>
           <ul><li v-for="path in preview.missingAttachments" :key="path">{{ path }}</li></ul>
         </details>
-        <p>恢复将替换当前工作区并重启。当前内容会先保存为回滚快照。</p>
+        <p>确认后会自动为当前工作区创建回滚快照。快照保存成功后才会覆盖工作区并重启。</p>
         <div class="backup-actions">
           <button type="button" class="dialog-button danger-confirm" :disabled="busy" @click="restore">
             <span v-if="pendingAction === 'restore'" class="backup-spinner" aria-hidden="true"></span>
-            {{ pendingAction === "restore" ? "正在恢复…" : "确认恢复" }}
+            {{ pendingAction === "restore" ? "正在备份并恢复…" : "确认恢复" }}
           </button>
           <button type="button" class="dialog-button" :disabled="busy" @click="resetForm()">取消</button>
         </div>

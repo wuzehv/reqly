@@ -201,9 +201,9 @@ fn run(app: &AppHandle, operation: BackupAction) -> Result<Value, String> {
                 return Err("备份文件已变更，请重新预览".into());
             }
             let _cookies = lock_cookies_for_backup()?;
-            let rollback = capture(app, session, true)?;
-            save_local(&snapshots, &rollback)?;
-            install(&root, &mut backup)?;
+            let rollback = capture(app, session, true)
+                .map_err(|error| format!("无法创建恢复前备份，已取消恢复。{error}"))?;
+            install_with_rollback(&root, &snapshots, &mut backup, &rollback)?;
             RESTORE_PENDING.store(true, Ordering::Release);
             Ok(json!({ "rollbackId": rollback.summary.id }))
         }
@@ -450,6 +450,17 @@ fn validate(backup: &mut Backup) -> Result<(), String> {
     backup.summary.collections = collections;
     backup.summary.requests = requests;
     Ok(())
+}
+
+fn install_with_rollback(
+    root: &Path,
+    snapshots: &Path,
+    backup: &mut Backup,
+    rollback: &Backup,
+) -> Result<(), String> {
+    save_local(snapshots, rollback)
+        .map_err(|error| format!("无法保存恢复前备份，已取消恢复。{error}"))?;
+    install(root, backup)
 }
 
 fn install(root: &Path, backup: &mut Backup) -> Result<(), String> {
@@ -821,8 +832,17 @@ mod tests {
         let mut backup = decode(encode(&fixture(), None).unwrap(), None).unwrap();
         validate(&mut backup).unwrap();
         let root = tempfile::tempdir().unwrap();
+        let snapshots = root.path().join("snapshots");
+        fs::create_dir(&snapshots).unwrap();
+        let mut rollback = fixture();
+        rollback.summary.rollback = true;
+        rollback.data.workspace["mcp"]["port"] = json!(3765);
         fs::write(root.path().join("reqly.db"), b"old workspace").unwrap();
-        install(root.path(), &mut backup).unwrap();
+        install_with_rollback(root.path(), &snapshots, &mut backup, &rollback).unwrap();
+        let (saved_rollback, _) =
+            load_source(&snapshots, Some(rollback.summary.id), None, None).unwrap();
+        assert!(saved_rollback.summary.rollback);
+        assert_eq!(saved_rollback.data.workspace["mcp"]["port"], 3765);
         let generation = fs::read_to_string(root.path().join("active-workspace")).unwrap();
         let active = root.path().join("workspaces").join(generation);
         let mut connection = rusqlite::Connection::open(active.join("reqly.db")).unwrap();
@@ -852,6 +872,20 @@ mod tests {
             fs::read(root.path().join("reqly.db")).unwrap(),
             b"old workspace"
         );
+    }
+
+    #[test]
+    fn restore_stops_when_rollback_cannot_be_saved() {
+        let root = tempfile::tempdir().unwrap();
+        let snapshots = root.path().join("snapshots");
+        fs::write(&snapshots, b"not a directory").unwrap();
+        let active_workspace = root.path().join("active-workspace");
+        fs::write(&active_workspace, b"current workspace").unwrap();
+        let error = install_with_rollback(root.path(), &snapshots, &mut fixture(), &fixture())
+            .unwrap_err();
+        assert!(error.contains("无法保存恢复前备份"));
+        assert_eq!(fs::read(active_workspace).unwrap(), b"current workspace");
+        assert!(!root.path().join("workspaces").exists());
     }
 
     #[test]
