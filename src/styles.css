@@ -596,7 +596,17 @@ input[type="checkbox"] { width: 13px; height: 13px; margin: 0 0 0 5px; accent-co
 .collection-script-header { flex: 0 0 64px; display: flex; align-items: center; justify-content: space-between; padding: 0 22px; border-bottom: 1px solid var(--line); }
 .settings-panel h2 { margin: 3px 0 0; font-size: 19px; }
 .collection-script-header h2 { margin: 3px 0 0; font-size: 18px; }
-.collection-script-header > span { color: var(--muted); font-size: 12px; }
+.collection-script-header-actions { display: flex; align-items: center; gap: 8px; }
+.collection-script-header-actions > span { color: var(--muted); font-size: 12px; }
+.collection-script-header-actions .dialog-button.script-close-button {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+  color: var(--text);
+}
+.collection-script-header-actions .dialog-button.script-close-button:hover {
+  border-color: color-mix(in srgb, var(--accent) 65%, var(--line));
+  background: color-mix(in srgb, var(--accent) 20%, var(--panel));
+}
 .collection-script-content { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 16px 22px 12px; }
 .profile-binding-bar, .profile-meta-bar { min-height: 38px; display: flex; align-items: center; gap: 10px; }
 .profile-binding-bar { flex-wrap: wrap; }

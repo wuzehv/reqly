@@ -4551,7 +4551,10 @@ onBeforeUnmount(() => {
       <main v-if="scriptTemplateManagerOpen" class="collection-script-workbench">
         <header class="collection-script-header">
           <div><span class="eyebrow">PRE-REQUEST TEMPLATES</span><h2>Pre Script 模板</h2></div>
-          <button class="dialog-button profile-create-button" @click="createPreScriptProfile"><Plus :size="14" />新建模板</button>
+          <div class="collection-script-header-actions">
+            <button class="dialog-button profile-create-button" @click="createPreScriptProfile"><Plus :size="14" />新建模板</button>
+            <button type="button" class="dialog-button profile-create-button script-close-button" title="关闭脚本设置" @click="scriptTemplateManagerOpen = false"><X :size="14" />关闭</button>
+          </div>
         </header>
         <div ref="templateManagerRef" class="template-manager-layout" :style="{ '--template-list-width': `${workspace.appearance.templateListWidth || 220}px` }">
           <aside class="template-list-pane">
@@ -4587,7 +4590,10 @@ onBeforeUnmount(() => {
       <main v-else-if="scriptCollection" class="collection-script-workbench">
         <header class="collection-script-header">
           <div><span class="eyebrow">PRE-REQUEST BINDING</span><h2>{{ scriptCollection.name }}</h2></div>
-          <span>一级分组</span>
+          <div class="collection-script-header-actions">
+            <span>一级分组</span>
+            <button type="button" class="dialog-button profile-create-button script-close-button" title="关闭脚本设置" @click="scriptCollectionId = ''"><X :size="14" />关闭</button>
+          </div>
         </header>
         <div class="collection-script-content">
           <div class="profile-binding-bar">
