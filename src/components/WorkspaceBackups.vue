@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from "vue";
-import { Archive, Download, FileUp } from "@lucide/vue";
+import { Archive, ArchiveRestore, Download, Eye, FileUp, RotateCw, Save, Trash2, X } from "@lucide/vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -182,6 +182,7 @@ onMounted(() => {
       <p v-else role="status">已保存当前工作区的回滚快照。重启后将打开备份中的工作区。</p>
       <button v-if="!isDev" type="button" class="primary-button" :disabled="restarting" @click="restart">
         <span v-if="restarting" class="backup-spinner" aria-hidden="true"></span>
+        <RotateCw v-else :size="14" aria-hidden="true" />
         {{ restarting ? "正在重启…" : "重启 Reqly" }}
       </button>
     </template>
@@ -225,10 +226,14 @@ onMounted(() => {
         <div class="backup-actions">
           <button type="submit" class="primary-button" :disabled="busy || !canSubmitPassword">
             <span v-if="pendingAction === 'export' || pendingAction === 'inspectImport'" class="backup-spinner" aria-hidden="true"></span>
+            <Save v-else-if="mode === 'export'" :size="14" aria-hidden="true" />
+            <Eye v-else :size="14" aria-hidden="true" />
             <template v-if="mode === 'export'">{{ pendingAction === "export" ? "正在导出…" : "保存加密文件" }}</template>
             <template v-else>{{ pendingAction === "inspectImport" ? "正在验证…" : "预览迁移包" }}</template>
           </button>
-          <button type="button" class="dialog-button" :disabled="busy" @click="resetForm()">取消</button>
+          <button type="button" class="dialog-button" :disabled="busy" @click="resetForm()">
+            <X :size="14" aria-hidden="true" />取消
+          </button>
         </div>
       </form>
       <div v-if="preview" class="backup-panel">
@@ -243,9 +248,12 @@ onMounted(() => {
         <div class="backup-actions">
           <button type="button" class="dialog-button danger-confirm" :disabled="busy" @click="restore">
             <span v-if="pendingAction === 'restore'" class="backup-spinner" aria-hidden="true"></span>
+            <ArchiveRestore v-else :size="14" aria-hidden="true" />
             {{ pendingAction === "restore" ? "正在备份并恢复…" : "确认恢复" }}
           </button>
-          <button type="button" class="dialog-button" :disabled="busy" @click="resetForm()">取消</button>
+          <button type="button" class="dialog-button" :disabled="busy" @click="resetForm()">
+            <X :size="14" aria-hidden="true" />取消
+          </button>
         </div>
       </div>
       <div v-if="snapshots.length" class="backup-list">
@@ -254,18 +262,24 @@ onMounted(() => {
           <div class="backup-actions">
             <button type="button" class="dialog-button" :disabled="busy" @click="inspectSnapshot(item.id)">
               <span v-if="pendingAction === item.id" class="backup-spinner" aria-hidden="true"></span>
+              <ArchiveRestore v-else :size="14" aria-hidden="true" />
               {{ pendingAction === item.id ? "正在读取…" : "恢复" }}
             </button>
-            <button type="button" class="dialog-button backup-delete" :disabled="busy" @click="confirmSnapshotDeletion(item)">删除</button>
+            <button type="button" class="dialog-button danger-outline" :disabled="busy" @click="confirmSnapshotDeletion(item)">
+              <Trash2 :size="14" aria-hidden="true" />删除
+            </button>
           </div>
           <div v-if="deleteTarget?.id === item.id" class="backup-panel backup-delete-confirm" role="group" aria-label="删除快照确认">
             <p>永久删除这份{{ item.rollback ? "回滚快照" : "本地快照" }}？</p>
             <div class="backup-actions">
               <button type="button" class="dialog-button danger-confirm" :disabled="busy" @click="deleteSnapshot">
                 <span v-if="pendingAction === 'delete'" class="backup-spinner" aria-hidden="true"></span>
+                <Trash2 v-else :size="14" aria-hidden="true" />
                 {{ pendingAction === "delete" ? "正在删除…" : "确认删除" }}
               </button>
-              <button type="button" class="dialog-button" :disabled="busy" @click="resetForm()">取消</button>
+              <button type="button" class="dialog-button" :disabled="busy" @click="resetForm()">
+                <X :size="14" aria-hidden="true" />取消
+              </button>
             </div>
           </div>
         </div>
@@ -288,7 +302,6 @@ onMounted(() => {
 .backup-row { justify-content: space-between; }
 .backup-row + .backup-row { border-top: 1px solid var(--line); padding-top: 8px; }
 .backup-row > div:first-child { display: grid; gap: 2px; }
-.backup-row .backup-delete { color: var(--red); }
 .backup-delete-confirm { flex: 1 0 100%; }
 .backup-row span { color: var(--muted); }
 .workspace-backups .backup-error { color: var(--red); }

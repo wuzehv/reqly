@@ -1855,11 +1855,10 @@ async function showRequestHistory({ requestId, id }) {
       : [key === "formData" ? formDataPair() : pair()];
   }
   historyDraft.value = draft;
-  const { rawRequest, requestHeaders, ...result } = entry.response || {};
   historyResult.value = entry.response ? {
     headers: [],
     body: "此历史记录未保存响应体",
-    ...result,
+    ...entry.response,
   } : null;
   historyError.value = entry.error || entry.snapshotError || "";
   selectedHistory.value = entry;
@@ -3665,8 +3664,8 @@ async function recordRequestAttempt(source, metadata, run) {
       }
     },
     response(result) {
-      const { rawRequest, requestHeaders, ...response } = result;
-      entry.response = response;
+      // Keep the sent request for inspection. Replay uses entry.request and runs the current Pre Script.
+      entry.response = { ...result };
     },
   };
   try {
@@ -4887,7 +4886,7 @@ onBeforeUnmount(() => {
           <div><span class="eyebrow">PRE-REQUEST TEMPLATES</span><h2>Pre Script 模板</h2></div>
           <div class="collection-script-header-actions">
             <button class="dialog-button profile-create-button" @click="createPreScriptProfile"><Plus :size="14" />新建模板</button>
-            <button type="button" class="dialog-button profile-create-button script-close-button" title="关闭脚本设置" @click="scriptTemplateManagerOpen = false"><X :size="14" />关闭</button>
+            <button type="button" class="dialog-button danger-outline" title="关闭脚本设置" @click="scriptTemplateManagerOpen = false"><X :size="14" aria-hidden="true" />关闭</button>
           </div>
         </header>
         <div ref="templateManagerRef" class="template-manager-layout" :style="{ '--template-list-width': `${workspace.appearance.templateListWidth || 220}px` }">
@@ -4926,7 +4925,7 @@ onBeforeUnmount(() => {
           <div><span class="eyebrow">PRE-REQUEST BINDING</span><h2>{{ scriptCollection.name }}</h2></div>
           <div class="collection-script-header-actions">
             <span>一级分组</span>
-            <button type="button" class="dialog-button profile-create-button script-close-button" title="关闭脚本设置" @click="scriptCollectionId = ''"><X :size="14" />关闭</button>
+            <button type="button" class="dialog-button danger-outline" title="关闭脚本设置" @click="scriptCollectionId = ''"><X :size="14" aria-hidden="true" />关闭</button>
           </div>
         </header>
         <div class="collection-script-content">
