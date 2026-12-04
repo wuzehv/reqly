@@ -6,6 +6,7 @@ use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 pub(crate) const SCHEMA_VERSION: i64 = 3;
+const REQUEST_HISTORY_LIMIT: i64 = 10;
 static ACTIVE_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub(crate) fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -54,6 +55,13 @@ fn open_database(path: &Path) -> Result<Connection, String> {
          );
          CREATE INDEX IF NOT EXISTS idx_request_container ON request_index(container_id, position);
          CREATE INDEX IF NOT EXISTS idx_request_name ON request_index(name);
+         CREATE TABLE IF NOT EXISTS request_history (
+           id TEXT PRIMARY KEY,
+           request_id TEXT NOT NULL,
+           created_at INTEGER NOT NULL,
+           data TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_request_history_time ON request_history(request_id, created_at DESC, id DESC);
          CREATE VIRTUAL TABLE IF NOT EXISTS request_search USING fts5(id UNINDEXED, name, url, tokenize='trigram');",
     ).map_err(|error| error.to_string())?;
     Ok(connection)
@@ -96,6 +104,15 @@ pub(crate) fn initialize(app: &AppHandle) -> Result<(), String> {
         }
     }
     migrate_index(&mut connection)?;
+    connection.execute(
+        "DELETE FROM request_history WHERE id IN (
+           SELECT id FROM (
+             SELECT id, ROW_NUMBER() OVER (PARTITION BY request_id ORDER BY created_at DESC, id DESC) AS position
+             FROM request_history
+           ) WHERE position > ?1
+         )",
+        [REQUEST_HISTORY_LIMIT],
+    ).map_err(|error| error.to_string())?;
     connection
         .execute(
             "INSERT INTO request_search(id,name,url)
@@ -119,6 +136,8 @@ pub(crate) struct WorkspaceSnapshot {
     pub(crate) schema_version: i64,
     pub(crate) workspace: Value,
     pub(crate) deleted_requests: Vec<String>,
+    #[serde(default)]
+    pub(crate) request_history: Vec<Value>,
 }
 
 pub(crate) fn read_snapshot(app: &AppHandle) -> Result<WorkspaceSnapshot, String> {
@@ -161,7 +180,8 @@ pub(crate) fn read_snapshot_from(connection: &mut Connection) -> Result<Workspac
         let mut query = connection.prepare("SELECT id FROM deleted_requests ORDER BY id")?;
         let deleted_requests = query.query_map([], |row| row.get(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(WorkspaceSnapshot { schema_version: SCHEMA_VERSION, workspace, deleted_requests })
+        let request_history = query_history(&connection)?;
+        Ok(WorkspaceSnapshot { schema_version: SCHEMA_VERSION, workspace, deleted_requests, request_history })
     };
     snapshot().map_err(|error| error.to_string())
 }
@@ -177,10 +197,96 @@ pub(crate) fn write_snapshot(dir: &Path, snapshot: &WorkspaceSnapshot) -> Result
         transaction.execute("INSERT INTO deleted_requests(id) VALUES(?1)", [id])
             .map_err(|error| error.to_string())?;
     }
+    for entry in &snapshot.request_history {
+        insert_history(&transaction, entry)?;
+    }
     transaction.execute("INSERT INTO metadata(key,value) VALUES('schema_version',?1)", [SCHEMA_VERSION.to_string()])
         .map_err(|error| error.to_string())?;
     transaction.commit().map_err(|error| error.to_string())?;
     connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").map_err(|error| error.to_string())
+}
+
+fn query_history(connection: &Connection) -> Result<Vec<Value>, String> {
+    let mut statement = connection.prepare(
+        "SELECT data FROM request_history ORDER BY created_at DESC, id DESC",
+    ).map_err(|error| error.to_string())?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))
+        .map_err(|error| error.to_string())?;
+    rows.map(|row| {
+        let data = row.map_err(|error| error.to_string())?;
+        serde_json::from_str(&data).map_err(|error| error.to_string())
+    }).collect()
+}
+
+pub(crate) fn load_request_history(app: &AppHandle, request_id: &str) -> Result<Vec<Value>, String> {
+    let connection = open(app)?;
+    let mut statement = connection.prepare(
+        "SELECT id, created_at, json_extract(data, '$.response.status'),
+                json_extract(data, '$.error') IS NOT NULL
+         FROM request_history WHERE request_id = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2",
+    ).map_err(|error| error.to_string())?;
+    let rows = statement.query_map(params![request_id, REQUEST_HISTORY_LIMIT], |row| {
+        let status = row.get::<_, Option<i64>>(2)?;
+        Ok(json!({
+            "id": row.get::<_, String>(0)?,
+            "requestId": request_id,
+            "createdAt": row.get::<_, i64>(1)?,
+            "response": status.map(|status| json!({ "status": status })),
+            "error": row.get::<_, bool>(3)?,
+        }))
+    }).map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+}
+
+pub(crate) fn load_request_history_entry(app: &AppHandle, id: &str) -> Result<Option<Value>, String> {
+    let connection = open(app)?;
+    let data = connection.query_row(
+        "SELECT data FROM request_history WHERE id = ?1", [id], |row| row.get::<_, String>(0),
+    ).optional().map_err(|error| error.to_string())?;
+    data.map(|data| serde_json::from_str(&data).map_err(|error| error.to_string())).transpose()
+}
+
+fn insert_history(connection: &Connection, entry: &Value) -> Result<bool, String> {
+    let id = entry["id"].as_str().ok_or("历史记录缺少 ID")?;
+    let request_id = entry["requestId"].as_str().ok_or("历史记录缺少接口 ID")?;
+    let created_at = entry["createdAt"].as_i64().ok_or("历史记录缺少时间")?;
+    let data = serde_json::to_string(entry).map_err(|error| error.to_string())?;
+    let inserted = connection.execute(
+        "INSERT OR IGNORE INTO request_history(id, request_id, created_at, data)
+         SELECT ?1, ?2, ?3, ?4 WHERE EXISTS(SELECT 1 FROM request_index WHERE id = ?2)",
+        params![id, request_id, created_at, data],
+    ).map_err(|error| error.to_string())?;
+    connection.execute(
+        "DELETE FROM request_history WHERE id IN (
+           SELECT id FROM request_history WHERE request_id = ?1
+           ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?2
+         )",
+        params![request_id, REQUEST_HISTORY_LIMIT],
+    ).map_err(|error| error.to_string())?;
+    Ok(inserted > 0)
+}
+
+pub(crate) fn save_request_history(app: &AppHandle, entry: &Value) -> Result<bool, String> {
+    crate::backup::ensure_no_pending_restore()?;
+    let mut connection = open(app)?;
+    let transaction = connection.transaction().map_err(|error| error.to_string())?;
+    let inserted = insert_history(&transaction, entry)?;
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok(inserted)
+}
+
+pub(crate) fn clear_request_history(app: &AppHandle, request_id: &str) -> Result<(), String> {
+    crate::backup::ensure_no_pending_restore()?;
+    open(app)?.execute("DELETE FROM request_history WHERE request_id = ?1", [request_id])
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+pub(crate) fn delete_request_history_entry(app: &AppHandle, request_id: &str, id: &str) -> Result<(), String> {
+    crate::backup::ensure_no_pending_restore()?;
+    open(app)?.execute("DELETE FROM request_history WHERE request_id = ?1 AND id = ?2", params![request_id, id])
+        .map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 fn migrate_index(connection: &mut Connection) -> Result<(), String> {
@@ -371,6 +477,9 @@ pub(crate) fn delete_request(app: &AppHandle, request_id: &str) -> Result<Option
         .map_err(|error| error.to_string())?;
     transaction
         .execute("DELETE FROM request_details WHERE id=?1", [request_id])
+        .map_err(|error| error.to_string())?;
+    transaction
+        .execute("DELETE FROM request_history WHERE request_id=?1", [request_id])
         .map_err(|error| error.to_string())?;
 
     let data = transaction
@@ -794,6 +903,12 @@ fn save_with_connection(connection: &mut Connection, workspace: &Value) -> Resul
     transaction
         .execute(
             "DELETE FROM request_search WHERE id NOT IN (SELECT id FROM request_index)",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+    transaction
+        .execute(
+            "DELETE FROM request_history WHERE request_id NOT IN (SELECT id FROM request_index)",
             [],
         )
         .map_err(|error| error.to_string())?;

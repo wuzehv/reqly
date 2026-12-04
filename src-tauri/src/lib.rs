@@ -214,6 +214,31 @@ fn save_request(app: AppHandle, request: Value) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn load_request_history(app: AppHandle, request_id: String) -> Result<Vec<Value>, String> {
+    storage::load_request_history(&app, &request_id)
+}
+
+#[tauri::command]
+fn load_request_history_entry(app: AppHandle, id: String) -> Result<Option<Value>, String> {
+    storage::load_request_history_entry(&app, &id)
+}
+
+#[tauri::command]
+fn save_request_history(app: AppHandle, entry: Value) -> Result<bool, String> {
+    storage::save_request_history(&app, &entry)
+}
+
+#[tauri::command]
+fn clear_request_history(app: AppHandle, request_id: String) -> Result<(), String> {
+    storage::clear_request_history(&app, &request_id)
+}
+
+#[tauri::command]
+fn delete_request_history_entry(app: AppHandle, request_id: String, id: String) -> Result<(), String> {
+    storage::delete_request_history_entry(&app, &request_id, &id)
+}
+
+#[tauri::command]
 async fn configure_mcp(
     app: AppHandle,
     manager: State<'_, mcp::McpManager>,
@@ -695,6 +720,11 @@ pub fn run() {
             locate_request,
             search_requests,
             save_request,
+            load_request_history,
+            load_request_history_entry,
+            save_request_history,
+            clear_request_history,
+            delete_request_history_entry,
             backup::workspace_backup,
             backup::take_restored_session,
             send_request,

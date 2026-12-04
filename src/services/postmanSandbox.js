@@ -251,6 +251,7 @@ async function runScript({ target, script, request, response, variables, onReque
     return {
       request: fromPostmanRequest(result, request),
       variables: environmentFromResult(result),
+      changedEnvironmentKeys: Object.keys(result.environment?.mutations?.compacted || {}),
       nextRequest: result.return?.nextRequest,
     };
   } finally {

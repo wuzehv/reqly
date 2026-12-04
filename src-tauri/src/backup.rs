@@ -803,6 +803,7 @@ mod tests {
                     "selectedRequestId": "request"
                 }),
                 deleted_requests: vec!["deleted".into()],
+                request_history: Vec::new(),
             },
             session: json!({ "openRequestIds": ["request"] }),
             cookies: vec![Blob {

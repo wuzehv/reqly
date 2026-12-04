@@ -433,7 +433,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleEscape));
         <span v-if="activeTab === 'body'" class="response-format">{{ responseFormatLabel }}</span>
         <span v-if="!hideStatusAndDuration" class="response-status" :class="statusClass">{{ response.status }} {{ response.statusText }}</span>
         <span v-if="!hideStatusAndDuration" class="response-duration"><Clock3 :size="13" />{{ response.durationMs }} ms</span>
-        <span><Gauge :size="13" />{{ formatBytes(response.size) }}</span>
+        <span v-if="response.size != null"><Gauge :size="13" />{{ formatBytes(response.size) }}</span>
         <div v-if="activeTab === 'body'" class="response-actions">
           <button class="icon-button small" :title="copied ? '已复制' : '复制响应'" @click="copyResponse"><Check v-if="copied" :size="15" /><Copy v-else :size="15" /></button>
           <button class="icon-button small" :title="isFullscreen ? '退出全屏' : '全屏查看'" @click="isFullscreen = !isFullscreen"><Minimize2 v-if="isFullscreen" :size="15" /><Maximize2 v-else :size="15" /></button>
