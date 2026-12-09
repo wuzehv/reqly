@@ -36,6 +36,7 @@ fn open(app: &AppHandle) -> Result<Connection, String> {
 
 fn open_database(path: &Path) -> Result<Connection, String> {
     let connection = Connection::open(path).map_err(|error| error.to_string())?;
+    // Retain the old archive column for compatibility with existing databases.
     connection.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA foreign_keys = ON;
@@ -155,7 +156,7 @@ pub(crate) fn read_snapshot_from(connection: &mut Connection) -> Result<Workspac
         for_each_container_mut(&mut workspace, |id, container| {
             let load = || -> Result<Vec<Value>, Box<dyn std::error::Error>> {
                 let mut query = connection.prepare(
-                    "SELECT d.data, i.id, i.name, i.method, i.url, i.archived, i.pinned
+                    "SELECT d.data, i.id, i.name, i.method, i.url, i.pinned
                      FROM request_index i LEFT JOIN request_details d ON d.id=i.id
                      WHERE i.container_id=?1 ORDER BY i.position",
                 )?;
@@ -167,8 +168,8 @@ pub(crate) fn read_snapshot_from(connection: &mut Connection) -> Result<Workspac
                     for (index, key) in ["id", "name", "method", "url"].iter().enumerate() {
                         object.insert((*key).into(), Value::String(row.get(index + 1)?));
                     }
-                    object.insert("archived".into(), Value::Bool(row.get::<_, i64>(5)? != 0));
-                    object.insert("pinned".into(), Value::Bool(row.get::<_, i64>(6)? != 0));
+                    object.remove("archived");
+                    object.insert("pinned".into(), Value::Bool(row.get::<_, i64>(5)? != 0));
                     requests.push(request);
                 }
                 Ok(requests)
@@ -366,14 +367,14 @@ pub(crate) fn search_requests(
     let connection = open(app)?;
     let (sql, pattern) = if query.chars().count() >= 3 {
         (
-            "SELECT i.id,i.container_id,i.name,i.method,i.url,i.archived,i.pinned
+            "SELECT i.id,i.container_id,i.name,i.method,i.url,i.pinned
              FROM request_search s JOIN request_index i ON i.id=s.id
              WHERE request_search MATCH ?1 ORDER BY i.name LIMIT ?2",
             format!("\"{}\"", query.replace('"', "\"\"")),
         )
     } else {
         (
-            "SELECT id,container_id,name,method,url,archived,pinned FROM request_index
+            "SELECT id,container_id,name,method,url,pinned FROM request_index
              WHERE name LIKE ?1 OR url LIKE ?1 ORDER BY name LIMIT ?2",
             format!("%{query}%"),
         )
@@ -389,7 +390,7 @@ pub(crate) fn search_requests(
 pub(crate) fn locate_request(app: &AppHandle, request_id: &str) -> Result<Option<Value>, String> {
     let connection = open(app)?;
     connection.query_row(
-        "SELECT id, container_id, name, method, url, archived, pinned FROM request_index WHERE id = ?1",
+        "SELECT id, container_id, name, method, url, pinned FROM request_index WHERE id = ?1",
         [request_id], row_to_search_result,
     ).optional().map_err(|error| error.to_string())
 }
@@ -404,8 +405,13 @@ pub(crate) fn get_request(app: &AppHandle, request_id: &str) -> Result<Option<Va
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    data.map(|content| serde_json::from_str(&content).map_err(|error| error.to_string()))
-        .transpose()
+    data.map(|content| {
+        let mut request: Value = serde_json::from_str(&content).map_err(|error| error.to_string())?;
+        if let Some(object) = request.as_object_mut() {
+            object.remove("archived");
+        }
+        Ok(request)
+    }).transpose()
 }
 
 pub(crate) fn save_request(app: &AppHandle, request: &Value) -> Result<(), String> {
@@ -430,8 +436,8 @@ pub(crate) fn save_request(app: &AppHandle, request: &Value) -> Result<(), Strin
         params![id, serde_json::to_string(request).map_err(|error| error.to_string())?],
     ).map_err(|error| error.to_string())?;
     transaction.execute(
-        "UPDATE request_index SET name=?2, method=?3, url=?4, archived=?5, pinned=?6 WHERE id=?1",
-        params![id, text(request, "name"), text(request, "method"), text(request, "url"), bool_int(request, "archived"), bool_int(request, "pinned")],
+        "UPDATE request_index SET name=?2, method=?3, url=?4, archived=0, pinned=?5 WHERE id=?1",
+        params![id, text(request, "name"), text(request, "method"), text(request, "url"), bool_int(request, "pinned")],
     ).map_err(|error| error.to_string())?;
     transaction
         .execute("DELETE FROM request_search WHERE id=?1", [id])
@@ -504,7 +510,7 @@ pub(crate) fn delete_request(app: &AppHandle, request_id: &str) -> Result<Option
         let next_id = transaction
             .query_row(
                 "SELECT id FROM request_index
-                 ORDER BY archived ASC, CASE WHEN container_id=?1 THEN 0 ELSE 1 END,
+                 ORDER BY CASE WHEN container_id=?1 THEN 0 ELSE 1 END,
                  pinned DESC, position LIMIT 1",
                 [&container_id],
                 |row| row.get::<_, String>(0),
@@ -735,7 +741,6 @@ where
     group["id"] = Value::String(Uuid::new_v4().to_string());
     group["name"] = Value::String(format!("{} 副本", text(&group, "name")));
     group["expanded"] = Value::Bool(false);
-    group["archiveExpanded"] = Value::Bool(false);
     let requests = group["requests"].as_array().cloned().unwrap_or_default();
     let mut regenerated = Vec::with_capacity(requests.len());
     for request in requests {
@@ -926,7 +931,7 @@ fn save_with_connection(connection: &mut Connection, workspace: &Value) -> Resul
     if !selected_id.is_empty() && !selected_exists {
         let next_id = transaction
             .query_row(
-                "SELECT id FROM request_index ORDER BY archived ASC, container_id, pinned DESC, position LIMIT 1",
+                "SELECT id FROM request_index ORDER BY container_id, pinned DESC, position LIMIT 1",
                 [],
                 |row| row.get::<_, String>(0),
             )
@@ -991,10 +996,10 @@ fn sync_container(
         }
         transaction.execute(
             "INSERT INTO request_index(id, container_id, position, name, method, url, archived, pinned)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+             VALUES(?1,?2,?3,?4,?5,?6,0,?7)
              ON CONFLICT(id) DO UPDATE SET container_id=excluded.container_id, position=excluded.position,
              name=excluded.name, method=excluded.method, url=excluded.url, archived=excluded.archived, pinned=excluded.pinned",
-            params![id, container_id, position as i64, text(&request, "name"), text(&request, "method"), text(&request, "url"), bool_int(&request, "archived"), bool_int(&request, "pinned")],
+            params![id, container_id, position as i64, text(&request, "name"), text(&request, "method"), text(&request, "url"), bool_int(&request, "pinned")],
         ).map_err(|error| error.to_string())?;
         transaction
             .execute(
@@ -1018,7 +1023,7 @@ fn query_container_requests(
 ) -> Result<Vec<Value>, String> {
     let mut statement = connection
         .prepare(
-            "SELECT id, name, method, url, archived, pinned FROM request_index
+            "SELECT id, name, method, url, pinned FROM request_index
          WHERE container_id=?1 ORDER BY pinned DESC, position",
         )
         .map_err(|error| error.to_string())?;
@@ -1027,7 +1032,7 @@ fn query_container_requests(
             Ok(json!({
                 "id": row.get::<_, String>(0)?, "name": row.get::<_, String>(1)?,
                 "method": row.get::<_, String>(2)?, "url": row.get::<_, String>(3)?,
-                "archived": row.get::<_, i64>(4)? != 0, "pinned": row.get::<_, i64>(5)? != 0
+                "pinned": row.get::<_, i64>(4)? != 0
             }))
         })
         .map_err(|error| error.to_string())?;
@@ -1039,8 +1044,7 @@ fn row_to_search_result(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(json!({
         "id": row.get::<_, String>(0)?, "containerId": row.get::<_, String>(1)?,
         "name": row.get::<_, String>(2)?, "method": row.get::<_, String>(3)?,
-        "url": row.get::<_, String>(4)?, "archived": row.get::<_, i64>(5)? != 0,
-        "pinned": row.get::<_, i64>(6)? != 0
+        "url": row.get::<_, String>(4)?, "pinned": row.get::<_, i64>(5)? != 0
     }))
 }
 
@@ -1103,7 +1107,7 @@ mod tests {
                 "id": "collection-1", "name": "API", "groups": [],
                 "requests": [{
                     "id": "request-1", "name": "Login", "method": "POST", "url": "https://example.com/login",
-                    "archived": false, "pinned": false, "params": [], "headers": [], "bodyType": "json", "body": "{}"
+                    "archived": true, "pinned": false, "params": [], "headers": [], "bodyType": "json", "body": "{}"
                 }]
             }]
         });
@@ -1122,6 +1126,9 @@ mod tests {
             .unwrap();
         assert_eq!(indexed, 1);
         assert_eq!(detailed, 1);
+        let requests = query_container_requests(&connection, "collection-1").unwrap();
+        assert_eq!(requests[0]["id"], "request-1");
+        assert!(requests[0].get("archived").is_none());
     }
 
     #[test]

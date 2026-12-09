@@ -426,7 +426,6 @@ fn tool_definitions() -> Vec<Value> {
                     "body": { "description": "Raw JSON/text body, a local file path for binary body, or an object for form body" },
                     "postScript": { "type": "string" },
                     "pinned": { "type": "boolean" },
-                    "archived": { "type": "boolean" },
                     "batchData": {
                         "type": "array", "maxItems": 500, "description": BATCH_DATA_DESCRIPTION,
                         "items": { "type": ["object", "array", "string", "number", "boolean", "null"] },
@@ -438,7 +437,7 @@ fn tool_definitions() -> Vec<Value> {
                     { "required": ["name"] }, { "required": ["method"] }, { "required": ["url"] },
                     { "required": ["params"] }, { "required": ["headers"] }, { "required": ["bodyType"] },
                     { "required": ["body"] }, { "required": ["postScript"] }, { "required": ["pinned"] },
-                    { "required": ["archived"] }, { "required": ["batchData"] }
+                    { "required": ["batchData"] }
                 ],
                 "additionalProperties": false
             }
@@ -541,7 +540,7 @@ fn list_collections(app: &AppHandle) -> Result<Value, String> {
                 .into_iter()
                 .map(|request| json!({
                     "id": request["id"], "name": request["name"], "method": request["method"],
-                    "url": request["url"], "archived": request["archived"], "pinned": request["pinned"]
+                    "url": request["url"], "pinned": request["pinned"]
                 }))
                 .collect::<Vec<_>>();
             let groups = collection["groups"]
@@ -557,7 +556,7 @@ fn list_collections(app: &AppHandle) -> Result<Value, String> {
                         .into_iter()
                         .map(|request| json!({
                             "id": request["id"], "name": request["name"], "method": request["method"],
-                            "url": request["url"], "archived": request["archived"], "pinned": request["pinned"]
+                            "url": request["url"], "pinned": request["pinned"]
                         }))
                         .collect::<Vec<_>>();
                     json!({ "id": group["id"], "name": group["name"], "requests": requests })
@@ -1097,7 +1096,7 @@ fn create_subgroup(app: &AppHandle, arguments: &Value) -> Result<Value, String> 
         .ok_or_else(|| format!("Collection not found: {collection_id}"))?;
     let subgroup = json!({
         "id": Uuid::new_v4().to_string(), "name": name, "expanded": true,
-        "archiveExpanded": false, "requests": [], "requestCount": 0, "requestsLoaded": true
+        "requests": [], "requestCount": 0, "requestsLoaded": true
     });
     if !collection["groups"].is_array() {
         collection["groups"] = json!([]);
@@ -1156,7 +1155,7 @@ fn create_request(app: &AppHandle, arguments: &Value) -> Result<Value, String> {
         "batchData": "",
         "batchPlaceholderNames": [],
         "cookieMode": "inherit",
-        "pinned": false, "archived": false
+        "pinned": false
     });
     let mut workspace = load_workspace(app)?;
     if let Some(batch_data) = arguments.get("batchData") {
@@ -1274,14 +1273,8 @@ fn update_request(app: &AppHandle, arguments: &Value) -> Result<Value, String> {
                 .to_string(),
         );
     }
-    for field in ["pinned", "archived"] {
-        if let Some(value) = arguments.get(field) {
-            request[field] = Value::Bool(
-                value
-                    .as_bool()
-                    .ok_or_else(|| format!("{field} must be a boolean"))?,
-            );
-        }
+    if let Some(value) = arguments.get("pinned") {
+        request["pinned"] = Value::Bool(value.as_bool().ok_or("pinned must be a boolean")?);
     }
 
     if let Some(batch_data) = arguments.get("batchData") {

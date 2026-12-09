@@ -501,7 +501,7 @@ fn install(root: &Path, backup: &mut Backup) -> Result<(), String> {
             .is_some_and(|id| open_ids.contains(id))
         {
             open_tabs.push(json!({
-                "id": request["id"], "name": request["name"], "method": request["method"], "archived": request["archived"]
+                "id": request["id"], "name": request["name"], "method": request["method"]
             }));
         }
         visit_attachment_paths(request, |path| {
@@ -856,7 +856,7 @@ mod tests {
             fs::read(request["body"].as_str().unwrap()).unwrap(),
             b"attachment"
         );
-        assert_eq!(request["archived"], true);
+        assert!(request.get("archived").is_none());
         assert_eq!(request["pinned"], true);
         assert_eq!(restored.workspace["mcp"]["port"], 4777);
         assert_eq!(

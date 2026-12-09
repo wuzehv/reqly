@@ -81,14 +81,12 @@ function statusTone(entry) {
 <style scoped>
 .request-history-node { position: relative; padding-left: 17px; }
 .request-history-toggle { position: absolute; inset: 0 auto auto 0; width: 17px; height: 32px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 4px; color: var(--muted); background: transparent; cursor: pointer; }
-.archive-list .request-history-toggle { height: 28px; }
 .request-history-toggle:hover { background: var(--panel-soft); color: var(--text); }
 .request-history-list {
   display: grid;
   gap: 2px;
   margin: 2px 0 5px 7px;
   padding-left: 7px;
-  border-left: 1px solid var(--line);
   font: 12px var(--font-sans);
 }
 
@@ -97,7 +95,6 @@ function statusTone(entry) {
   grid-template-columns: minmax(0, 1fr) 22px;
   align-items: center;
   padding-right: 3px;
-  border: 1px solid transparent;
   border-radius: 5px;
 }
 .history-entry {
@@ -117,7 +114,6 @@ function statusTone(entry) {
 
 .history-entry-row:hover { background: var(--panel-soft); }
 .history-entry-row.active {
-  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
   background: color-mix(in srgb, var(--accent) 11%, var(--panel));
 }
 .history-entry-icon, .history-day { color: var(--muted); }

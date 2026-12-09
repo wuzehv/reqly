@@ -123,8 +123,35 @@ export function deleteBrowserHistoryEntry(requestId, id) {
   return changeBrowserHistory(requestId, { removeId: id });
 }
 
-export function historyRequestData(snapshot) {
-  return snapshot?.version === 3 ? structuredClone(snapshot.parameters) : {};
+function splitHistoryUrl(url) {
+  const address = String(url ?? "");
+  const scheme = address.match(/^(?:(?:[a-z][a-z\d+.-]*|\{\{[^{}]+\}\}):)?\/\//i)?.[0] || "";
+  const afterScheme = address.slice(scheme.length);
+  const separator = afterScheme.search(/[/?#]/);
+  const boundary = separator < 0 ? address.length : scheme.length + separator;
+  return { origin: address.slice(0, boundary), suffix: address.slice(boundary), hasScheme: !!scheme };
+}
+
+export function resolveHistoryUrlParameters(url, resolve) {
+  const { origin, suffix } = splitHistoryUrl(url);
+  return origin + resolve(suffix);
+}
+
+export function historyRequestData(snapshot, currentUrl) {
+  if (snapshot?.version !== 3 && snapshot?.version !== 4) return {};
+  const parameters = structuredClone(snapshot.parameters);
+  if (snapshot.version === 3) {
+    const current = splitHistoryUrl(currentUrl);
+    if (/\{\{[^{}]+\}\}/.test(current.origin)) {
+      const saved = splitHistoryUrl(parameters.url);
+      // A leading base URL variable may already supply a path in the older resolved address.
+      const suffix = current.hasScheme
+        ? saved.suffix
+        : current.suffix.split(/[?#]/, 1)[0] + (saved.suffix.match(/[?#][\s\S]*/)?.[0] || "");
+      parameters.url = current.origin + suffix;
+    }
+  }
+  return parameters;
 }
 
 export function captureHistoryParameters(request, resolve) {
@@ -137,9 +164,9 @@ export function captureHistoryParameters(request, resolve) {
   const { bodyType } = request;
   const body = ["json", "text", "binary"].includes(bodyType) ? resolve(request.body) : "";
   return {
-    version: 3,
+    version: 4,
     parameters: {
-      url: resolve(request.url),
+      url: resolveHistoryUrlParameters(request.historyUrl ?? request.url, resolve),
       params: rows(request.params),
       bodyType,
       body,

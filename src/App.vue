@@ -9,11 +9,9 @@ import ResponseViewer from "./components/ResponseViewer.vue";
 import ScriptEditor from "./components/ScriptEditor.vue";
 import WorkspaceBackups from "./components/WorkspaceBackups.vue";
 import RequestHistoryRow from "./components/RequestHistoryRow.vue";
-import { captureHistoryParameters, historyRequestData, readBrowserHistory, readBrowserHistoryEntry, saveBrowserHistory, clearBrowserHistory, deleteBrowserHistoryEntry } from "./services/requestHistory.js";
+import { captureHistoryParameters, historyRequestData, resolveHistoryUrlParameters, readBrowserHistory, readBrowserHistoryEntry, saveBrowserHistory, clearBrowserHistory, deleteBrowserHistoryEntry } from "./services/requestHistory.js";
 import {
   AlertTriangle,
-  Archive,
-  ArchiveRestore,
   Check,
   ChevronDown,
   ChevronRight,
@@ -288,6 +286,8 @@ const selectedHistory = ref(null);
 const historyDraft = ref(null);
 const historyResult = ref(null);
 const historyError = ref("");
+const historyBatchResults = ref([]);
+const historyBatchResultId = ref("");
 const historyRequestTab = ref("params");
 const historyResponseTab = ref("body");
 const restoredTabSummaries = new Map();
@@ -639,13 +639,12 @@ function requestSummary(request) {
     name: request.name,
     method: request.method,
     url: request.url,
-    archived: Boolean(request.archived),
     pinned: Boolean(request.pinned),
   };
 }
 
 function normalizeRequest(request, inheritedPostScript = defaultPostScript) {
-  request.archived ??= false;
+  delete request.archived;
   request.pinned ??= false;
   request.params ||= [pair()];
   request.headers ||= [pair()];
@@ -747,7 +746,6 @@ function requestTabData(id) {
     id,
     name,
     method: request?.method || "",
-    archived: Boolean(request?.archived),
     width: requestTabWidth(name),
   };
 }
@@ -883,10 +881,8 @@ const filteredCollections = computed(() => {
     .filter((collection) => collection.name.toLowerCase().includes(query) || collection.requests.length || collection.groups.length));
 });
 
-const activeRequests = (collection) => collection.requests
-  .filter((request) => !request.archived)
+const sortedRequests = (collection) => [...collection.requests]
   .sort((left, right) => Number(Boolean(right.pinned)) - Number(Boolean(left.pinned)));
-const archivedRequests = (collection) => collection.requests.filter((request) => request.archived);
 
 const activeEnvironment = computed(() =>
   workspace.environments.find((environment) => environment.id === workspace.activeEnvironmentId)
@@ -1140,9 +1136,15 @@ function generatedCollectionsLast(collections) {
     Number(isGeneratedCollection(left)) - Number(isGeneratedCollection(right)));
 }
 
-const selectedBatchResult = computed(() =>
-  batchResults.value.find((item) => item.id === selectedBatchResultId.value) || null,
-);
+const editorBatchResults = computed(() => selectedHistory.value ? historyBatchResults.value : batchResults.value);
+const editorBatchResultId = computed({
+  get: () => selectedHistory.value ? historyBatchResultId.value : selectedBatchResultId.value,
+  set: (id) => {
+    if (selectedHistory.value) historyBatchResultId.value = id;
+    else selectedBatchResultId.value = id;
+  },
+});
+const selectedBatchResult = computed(() => editorBatchResults.value.find((item) => item.id === editorBatchResultId.value) || null);
 
 function addCollection() {
   const collection = { id: uid(), name: `新集合 ${workspace.collections.length + 1}`, expanded: true, cookiePolicy: "environment", preScriptProfileId: "", preScriptPlaceholders: [], requests: [], requestCount: 0, requestsLoaded: true, groups: [] };
@@ -1176,7 +1178,6 @@ async function createTemporaryRequestFromUrl(url) {
       id: uid(),
       name: collectionName,
       expanded: true,
-      archiveExpanded: false,
       generatedSource: "response-url",
       cookiePolicy: "environment",
       preScriptProfileId: "",
@@ -1225,7 +1226,7 @@ async function openResponseUrl(url) {
 function addSubgroup(collection) {
   const target = workspace.collections.find((item) => item.id === collection.id);
   if (!target) return;
-  const group = { id: uid(), name: `新分组 ${(target.groups || []).length + 1}`, expanded: true, archiveExpanded: false, requests: [], requestCount: 0, requestsLoaded: true };
+  const group = { id: uid(), name: `新分组 ${(target.groups || []).length + 1}`, expanded: true, requests: [], requestCount: 0, requestsLoaded: true };
   target.groups ||= [];
   target.groups.push(group);
   target.expanded = true;
@@ -1600,7 +1601,7 @@ async function addRequest(group) {
       return;
     }
   }
-  let previousRequest = activeRequests(group).at(-1);
+  let previousRequest = sortedRequests(group).at(-1);
   const parent = parentCollectionForGroup(group);
   if (!previousRequest && parent?.id !== group.id) {
     if (isTauri() && !parent.requestsLoaded) {
@@ -1611,7 +1612,7 @@ async function addRequest(group) {
         return;
       }
     }
-    previousRequest = activeRequests(parent).at(-1);
+    previousRequest = sortedRequests(parent).at(-1);
   }
   const request = makeRequest("新请求", previousRequest?.url || "");
   if (previousRequest) {
@@ -1631,15 +1632,6 @@ async function addRequest(group) {
   const nameInput = document.querySelector(".request-name");
   nameInput?.focus();
   nameInput?.select();
-}
-
-async function archiveRequest(group, request) {
-  const target = resolveRequestGroup(group);
-  const targetRequest = target?.requests.find((item) => item.id === request.id);
-  if (!targetRequest) return;
-  targetRequest.archived = true;
-  if (requestDetails.has(request.id)) requestDetails.get(request.id).archived = true;
-  target.archiveExpanded = true;
 }
 
 async function duplicateRequest(group, request) {
@@ -1673,20 +1665,6 @@ async function duplicateRequest(group, request) {
   nameInput?.select();
 }
 
-function restoreRequest(group, request) {
-  const target = resolveRequestGroup(group);
-  const targetRequest = target?.requests.find((item) => item.id === request.id);
-  if (targetRequest) {
-    targetRequest.archived = false;
-    if (requestDetails.has(request.id)) requestDetails.get(request.id).archived = false;
-  }
-}
-
-function toggleArchive(group) {
-  const target = resolveRequestGroup(group);
-  if (target) target.archiveExpanded = !target.archiveExpanded;
-}
-
 async function removeRequest(group, request) {
   group = resolveRequestGroup(group);
   const confirmed = await askConfirm({
@@ -1711,7 +1689,7 @@ function startRequestDrag(event, group, request) {
   const target = resolveRequestGroup(group);
   if (!target) return;
   const source = target.requests.find((item) => item.id === request.id);
-  if (!source || source.archived) return;
+  if (!source) return;
   event.currentTarget.setPointerCapture?.(event.pointerId);
   draggedRequest.value = { groupId: target.id, requestId: source.id, pinned: Boolean(source.pinned) };
   document.body.classList.add("dragging-request", "request-drag-blocked");
@@ -1774,7 +1752,7 @@ function togglePinRequest(group, request) {
 
 function selectFirstRequest(preferredId = "") {
   const requests = workspace.collections.flatMap(collectionRequests);
-  changeSelectedRequest(preferredId || requests.find((request) => !request.archived)?.id || requests[0]?.id || "");
+  changeSelectedRequest(preferredId || requests[0]?.id || "");
 }
 
 function selectRequest(request) {
@@ -1843,7 +1821,7 @@ async function showRequestHistory({ requestId, id }) {
   activeHeaderValueSuggestionRow.value = "";
   formImportOpen.value = false;
   bodyFormatError.value = "";
-  const data = historyRequestData(entry.request);
+  const data = historyRequestData(entry.request, request.url);
   const draft = { ...cloneData(request), ...data, id: uid() };
   if (data.bodyType && rawBodyType(data.bodyType)) {
     draft.bodies[data.bodyType] = data.body;
@@ -1855,6 +1833,8 @@ async function showRequestHistory({ requestId, id }) {
       : [key === "formData" ? formDataPair() : pair()];
   }
   historyDraft.value = draft;
+  historyBatchResults.value = [];
+  historyBatchResultId.value = "";
   historyResult.value = entry.response ? {
     headers: [],
     body: "此历史记录未保存响应体",
@@ -1862,7 +1842,7 @@ async function showRequestHistory({ requestId, id }) {
   } : null;
   historyError.value = entry.error || entry.snapshotError || "";
   selectedHistory.value = entry;
-  if (entry.request?.version !== 3) showNotice("旧记录使用当前接口参数重新发送");
+  if (!("url" in data)) showNotice("旧记录使用当前接口参数重新发送");
 }
 
 function clearHistoryEditor() {
@@ -1870,6 +1850,8 @@ function clearHistoryEditor() {
   historyDraft.value = null;
   historyResult.value = null;
   historyError.value = "";
+  historyBatchResults.value = [];
+  historyBatchResultId.value = "";
 }
 
 function forgetRequestHistory(id) {
@@ -2168,8 +2150,9 @@ async function changeSelectedRequest(id) {
   formImportError.value = "";
   workspace.selectedRequestId = id;
   const session = requestSessions.get(id);
-  response.value = session?.response || null;
-  errorMessage.value = session?.errorMessage || "";
+  const execution = sessionExecutionResult(session);
+  response.value = execution.response;
+  errorMessage.value = execution.error;
   responseTab.value = session?.responseTab || "body";
   batchResults.value = session?.batchResults || [];
   selectedBatchResultId.value = session?.selectedBatchResultId || batchResults.value.at(-1)?.id || "";
@@ -2394,7 +2377,7 @@ function normalizeWorkspace(saved) {
   };
   saved.collections.forEach((collection) => {
     collection.expanded ??= true;
-    collection.archiveExpanded ??= false;
+    delete collection.archiveExpanded;
     collection.cookiePolicy = ["environment", "isolated", "disabled"].includes(collection.cookiePolicy) ? collection.cookiePolicy : "environment";
     collection.requests ||= [];
     collection.requestCount ??= collection.requests.length;
@@ -2413,7 +2396,7 @@ function normalizeWorkspace(saved) {
     collection.groups ||= [];
     collection.groups.forEach((group) => {
       group.expanded ??= true;
-      group.archiveExpanded ??= false;
+      delete group.archiveExpanded;
       group.requests ||= [];
       group.requestCount ??= group.requests.length;
       group.requestsLoaded ??= !isTauri();
@@ -2429,7 +2412,7 @@ function normalizeWorkspace(saved) {
     collectionRequests(collection).forEach((request) => {
       if (request.params || request.bodyType) normalizeRequest(request, inheritedPostScript);
       else {
-        request.archived ??= false;
+        delete request.archived;
         request.pinned ??= false;
       }
       delete request.preScript;
@@ -2784,7 +2767,6 @@ async function openArtifactImport() {
     const preScriptStrategy = await chooseImportPreScriptStrategy(conflict);
     const groupUiState = new Map(workspace.collections.flatMap(requestContainers).map((group) => [group.id, {
       expanded: group.expanded,
-      archiveExpanded: group.archiveExpanded,
       requestsLoaded: group.requestsLoaded,
     }]));
     clearTimeout(importProgressTimer);
@@ -2803,7 +2785,6 @@ async function openArtifactImport() {
       const location = findRequestGroupById(groupId);
       if (!location) continue;
       location.group.expanded = state.expanded;
-      location.group.archiveExpanded = state.archiveExpanded;
       if (state.requestsLoaded) await loadGroupRequests(location.group);
     }
     await ensureRequestVisible(selectedId);
@@ -2916,7 +2897,6 @@ async function cloneImportedSubgroup(source, progress) {
     id: uid(),
     name: `${source.name} 副本`,
     expanded: true,
-    archiveExpanded: false,
     requests: [],
   };
   delete group.preScriptProfileId;
@@ -2941,7 +2921,6 @@ async function cloneImportedCollection(source, progress, preScriptStrategy = "cr
     id: uid(),
     name: `${source.name} 副本`,
     expanded: true,
-    archiveExpanded: false,
     cookiePolicy: ["environment", "isolated", "disabled"].includes(source.cookiePolicy) ? source.cookiePolicy : "environment",
     preScriptProfileId: importedPreScriptBinding(source, "", preScriptStrategy),
     preScriptPlaceholders: importedPreScriptPlaceholders(source),
@@ -3013,7 +2992,7 @@ async function importArtifactFile(event) {
     } else if (payload?.format === "reqly-collection") {
       const collection = await cloneImportedCollection(payload.data, updateCloneProgress, preScriptStrategy);
       workspace.collections.push(collection);
-      workspace.selectedRequestId = collectionRequests(collection).find((request) => !request.archived)?.id || "";
+      workspace.selectedRequestId = collectionRequests(collection)[0]?.id || "";
     } else {
       throw new Error("不支持的文件类型，请选择 Reqly 分组或接口导出文件");
     }
@@ -3391,6 +3370,7 @@ function applyBatchOverrides(request, overrides) {
     item.value = interpolate(item.value, variables);
   });
 
+  output.historyUrl = resolveHistoryUrlParameters(output.url, (value) => interpolate(value, variables));
   output.url = interpolate(output.url, variables);
   applyRows(output.params);
   applyRows(output.headers);
@@ -3810,15 +3790,7 @@ async function sendRequest() {
   const environmentId = workspace.activeEnvironmentId;
   const source = { ...applyRequestEnvironment(draft, environmentId), id: requestId };
   const group = editorRequestGroup.value;
-  const setResult = (result, error) => {
-    if (!history) {
-      setRequestExecutionResult(requestId, result, error);
-    } else if (selectedHistory.value === history && historyDraft.value === draft) {
-      historyResult.value = result;
-      historyError.value = error;
-      historyResponseTab.value = "body";
-    }
-  };
+  const setResult = (result, error) => setEditorExecutionResult(requestId, history, draft, result, error);
   sendingRequestIds.add(draft.id);
   setResult(null, "");
   try {
@@ -3861,6 +3833,25 @@ function setRequestExecutionResult(requestId, result, error) {
     errorMessage: error,
     responseTab: "body",
   });
+}
+
+function setEditorExecutionResult(requestId, history, draft, result, error) {
+  if (!history) {
+    setRequestExecutionResult(requestId, result, error);
+  } else if (selectedHistory.value === history && historyDraft.value === draft) {
+    historyResult.value = result;
+    historyError.value = error;
+    historyResponseTab.value = "body";
+  }
+}
+
+function sessionExecutionResult(session) {
+  if (session?.response || session?.errorMessage) {
+    return { response: session.response || null, error: session.errorMessage || "" };
+  }
+  const results = Array.isArray(session?.batchResults) ? session.batchResults : [];
+  const item = results.find(({ id }) => id === session?.selectedBatchResultId) || results.at(-1);
+  return { response: item?.response || null, error: item?.error || "" };
 }
 
 function requestPlaceholders(request) {
@@ -3987,7 +3978,10 @@ function stopBatchRun() {
 }
 
 function showBatchResponse(item) {
-  selectedBatchResultId.value = item.id;
+  editorBatchResultId.value = item.id;
+  if (item.status !== "running") {
+    setEditorExecutionResult(displayedRequestId.value, selectedHistory.value, editorRequest.value, item.response, item.error);
+  }
 }
 
 async function runBatch() {
@@ -4000,8 +3994,10 @@ async function runBatch() {
   const history = selectedHistory.value;
   const source = { ...applyRequestEnvironment(request, environmentId), id: history?.requestId || request.id };
   const group = editorRequestGroup.value;
-  batchResults.value = [];
-  selectedBatchResultId.value = "";
+  if (history) historyBatchResults.value = [];
+  else batchResults.value = [];
+  const results = editorBatchResults.value;
+  editorBatchResultId.value = "";
   batchProgress.current = 0;
   batchProgress.total = rows.length;
   batchRunning.value = true;
@@ -4010,9 +4006,9 @@ async function runBatch() {
   for (let index = 0; index < rows.length; index += 1) {
     if (batchStopping.value) break;
     const iteration = rows[index];
-    const item = { id: uid(), index, data: iteration.source, status: "running", response: null, error: "" };
-    batchResults.value.push(item);
-    selectedBatchResultId.value = item.id;
+    const item = reactive({ id: uid(), index, data: iteration.source, status: "running", response: null, error: "" });
+    results.push(item);
+    if (editorBatchResults.value === results) editorBatchResultId.value = item.id;
     try {
       let variables = batchVariables(iteration.variables, environmentVariables(environmentId));
       const iterationRequest = applyBatchOverrides(source, iteration.variables);
@@ -4037,6 +4033,9 @@ async function runBatch() {
       item.status = "failed";
       item.error = formatError(error);
       appendConsole({ phase: "batch", level: "error", args: [`#${index + 1}`, item.error] });
+    }
+    if (editorBatchResults.value !== results || editorBatchResultId.value === item.id) {
+      setEditorExecutionResult(source.id, history, request, item.response, item.error);
     }
     batchProgress.current = index + 1;
   }
@@ -4154,8 +4153,9 @@ async function restoreWorkspaceSession() {
   }
   const selected = requestSessions.get(workspace.selectedRequestId);
   if (selected) {
-    response.value = selected.response || null;
-    errorMessage.value = selected.errorMessage || "";
+    const execution = sessionExecutionResult(selected);
+    response.value = execution.response;
+    errorMessage.value = execution.error;
     activeTab.value = selected.activeTab || initialRequestTab(selectedRequest.value);
     responseTab.value = selected.responseTab || "body";
     batchResults.value = Array.isArray(selected.batchResults) ? selected.batchResults : [];
@@ -4630,7 +4630,7 @@ onBeforeUnmount(() => {
         </div>
         <label class="search-box"><Search :size="15" /><input v-model="searchText" placeholder="搜索请求" /></label>
         <div class="collection-list">
-          <section v-for="collection in filteredCollections" :key="collection.id" class="collection" :class="{ 'has-selected-request': collectionRequests(collection).some((request) => request.id === workspace.selectedRequestId), 'generated-collection': isGeneratedCollection(collection) }">
+          <section v-for="collection in filteredCollections" :key="collection.id" class="collection" :class="{ 'has-selected-request': editorCollection?.id === collection.id, 'generated-collection': isGeneratedCollection(collection) }">
             <div class="collection-row" :title="collection.name" @click="toggleCollectionFromRow($event, collection)">
               <span class="collapse-button" aria-hidden="true">
                 <ChevronDown v-if="collection.expanded" :size="15" /><ChevronRight v-else :size="15" />
@@ -4673,7 +4673,7 @@ onBeforeUnmount(() => {
               <div v-if="loadingRequestGroups.has(collection.id)" class="empty-group">正在加载接口…</div>
               <button v-else-if="isTauri() && !searchText.trim() && !collection.requestsLoaded && collection.requestCount > 0" class="empty-group loadable" @click="loadGroupRequests(collection)">接口未加载，点击加载</button>
               <RequestHistoryRow
-                v-for="request in activeRequests(collection)"
+                v-for="request in sortedRequests(collection)"
                 :key="request.id"
                 :expanded="expandedHistory.has(request.id)"
                 :entries="historyByRequest.get(request.id)"
@@ -4686,7 +4686,7 @@ onBeforeUnmount(() => {
               <div
                 :title="request.name"
                 class="request-item"
-                :class="{ active: !selectedHistory && request.id === workspace.selectedRequestId, pinned: request.pinned, dragging: draggedRequest?.requestId === request.id, 'drop-before': requestDropTarget.id === request.id && requestDropTarget.position === 'before', 'drop-after': requestDropTarget.id === request.id && requestDropTarget.position === 'after' }"
+                :class="{ active: request.id === displayedRequestId, pinned: request.pinned, dragging: draggedRequest?.requestId === request.id, 'drop-before': requestDropTarget.id === request.id && requestDropTarget.position === 'before', 'drop-after': requestDropTarget.id === request.id && requestDropTarget.position === 'after' }"
                 :data-group-id="collection.id"
                 :data-request-id="request.id"
                 role="button"
@@ -4699,7 +4699,6 @@ onBeforeUnmount(() => {
                 <div v-if="!sidebarCompact" class="request-direct-actions" @click.stop @keydown.enter.stop>
                   <span v-if="!request.pinned" class="request-drag-handle" title="拖动排序" @pointerdown="startRequestDrag($event, collection, request)"><GripVertical :size="14" /></span>
                   <button type="button" class="request-action" :aria-pressed="!!request.pinned" :title="request.pinned ? '取消置顶' : '置顶请求'" @click="togglePinRequest(collection, request)"><Pin :size="13" /></button>
-                  <button type="button" class="request-action" title="归档请求" @click="archiveRequest(collection, request)"><Archive :size="13" /></button>
                   <button type="button" class="request-action" title="复制到当前分组" @click="duplicateRequest(collection, request)"><CopyPlus :size="13" /></button>
                   <button type="button" class="request-action danger" title="清空历史" :disabled="historyClears.has(request.id)" @click="clearInterfaceHistory(request.id, request.name)"><ListX :size="13" /></button>
                   <button type="button" class="request-action danger" title="删除请求" @click="removeRequest(collection, request)"><Trash2 :size="13" /></button>
@@ -4707,61 +4706,14 @@ onBeforeUnmount(() => {
                 <button v-else class="request-action request-overflow" title="更多操作" :aria-expanded="sidebarMenuOpen('request', request.id)" @click="toggleSidebarMenu($event, 'request', request.id)" @keydown.enter.stop><Ellipsis :size="15" /></button>
                 <div v-if="sidebarCompact && sidebarMenuOpen('request', request.id)" class="sidebar-action-menu request-action-menu" @click.stop @keydown.enter.stop>
                   <button @click="togglePinRequest(collection, request); closeSidebarMenu()"><Pin :size="13" /><span>{{ request.pinned ? '取消置顶' : '置顶请求' }}</span></button>
-                  <button @click="archiveRequest(collection, request); closeSidebarMenu()"><Archive :size="13" /><span>归档请求</span></button>
                   <button @click="duplicateRequest(collection, request); closeSidebarMenu()"><CopyPlus :size="13" /><span>复制到当前分组</span></button>
                   <button class="danger request-clear-history" :disabled="historyClears.has(request.id)" @click="closeSidebarMenu(); clearInterfaceHistory(request.id, request.name)"><ListX :size="13" /><span>清空历史</span></button>
                   <button class="danger" @click="removeRequest(collection, request); closeSidebarMenu()"><Trash2 :size="13" /><span>删除请求</span></button>
                 </div>
               </div>
               </RequestHistoryRow>
-              <div v-if="collection.requestsLoaded && !activeRequests(collection).length && !collection.groups.length" class="empty-group">暂无活跃请求</div>
-              <div v-if="archivedRequests(collection).length" class="archive-section" :class="{ active: archivedRequests(collection).some((request) => request.id === workspace.selectedRequestId) }">
-                <button class="archive-heading" @click="toggleArchive(collection)">
-                  <ChevronDown v-if="collection.archiveExpanded || searchText.trim()" :size="13" />
-                  <ChevronRight v-else :size="13" />
-                  <Archive :size="13" />
-                  <span>归档</span>
-                  <span class="archive-count">{{ archivedRequests(collection).length }}</span>
-                </button>
-                <div v-if="collection.archiveExpanded || searchText.trim()" class="archive-list">
-                  <RequestHistoryRow
-                    v-for="request in archivedRequests(collection)"
-                    :key="request.id"
-                    :expanded="expandedHistory.has(request.id)"
-                    :entries="historyByRequest.get(request.id)"
-                    :selected-id="selectedHistory?.id"
-                    @toggle="toggleRequestHistory(request.id)"
-                    @select="showRequestHistory"
-                    :deleting-ids="deletingHistoryIds"
-                    @delete="deleteHistoryEntry"
-                  >
-                  <div
-                    :title="request.name"
-                    class="request-item archived"
-                    :class="{ active: !selectedHistory && request.id === workspace.selectedRequestId }"
-                    role="button"
-                    tabindex="0"
-                    @click="selectRequest(request)"
-                    @keydown.enter.prevent="selectRequest(request)"
-                  >
-                    <span class="method-label" :class="methodClass(request.method)">{{ request.method }}</span>
-                    <span class="request-item-name"><span><span v-for="(part, index) in sidebarNameParts(request.name)" :key="index" :class="{ 'sidebar-caps': isSidebarCapsPart(part) }">{{ part }}</span></span></span>
-                    <div v-if="!sidebarCompact" class="request-direct-actions" @click.stop @keydown.enter.stop>
-                      <button type="button" class="request-action" title="恢复请求" @click="restoreRequest(collection, request)"><ArchiveRestore :size="13" /></button>
-                      <button type="button" class="request-action danger" title="清空历史" :disabled="historyClears.has(request.id)" @click="clearInterfaceHistory(request.id, request.name)"><ListX :size="13" /></button>
-                      <button type="button" class="request-action danger" title="删除请求" @click="removeRequest(collection, request)"><Trash2 :size="13" /></button>
-                    </div>
-                    <button v-else class="request-action request-overflow" title="更多操作" :aria-expanded="sidebarMenuOpen('request', request.id)" @click="toggleSidebarMenu($event, 'request', request.id)" @keydown.enter.stop><Ellipsis :size="15" /></button>
-                    <div v-if="sidebarCompact && sidebarMenuOpen('request', request.id)" class="sidebar-action-menu request-action-menu" @click.stop @keydown.enter.stop>
-                      <button @click="restoreRequest(collection, request); closeSidebarMenu()"><ArchiveRestore :size="13" /><span>恢复请求</span></button>
-                      <button class="danger request-clear-history" :disabled="historyClears.has(request.id)" @click="closeSidebarMenu(); clearInterfaceHistory(request.id, request.name)"><ListX :size="13" /><span>清空历史</span></button>
-                      <button class="danger" @click="removeRequest(collection, request); closeSidebarMenu()"><Trash2 :size="13" /><span>删除请求</span></button>
-                    </div>
-                  </div>
-                  </RequestHistoryRow>
-                </div>
-              </div>
-              <section v-for="group in collection.groups" :key="group.id" class="subcollection" :class="{ active: group.requests.some((request) => request.id === workspace.selectedRequestId) }">
+              <div v-if="collection.requestsLoaded && !collection.requests.length && !collection.groups.length" class="empty-group">暂无请求</div>
+              <section v-for="group in collection.groups" :key="group.id" class="subcollection" :class="{ active: editorRequestGroup?.id === group.id }">
                 <div class="subcollection-row" :title="group.name" @click="toggleSubgroupFromRow($event, group)">
                   <span class="collapse-button" aria-hidden="true"><ChevronDown v-if="group.expanded" :size="15" /><ChevronRight v-else :size="15" /></span>
                   <Folder :size="16" class="folder-icon" />
@@ -4795,7 +4747,7 @@ onBeforeUnmount(() => {
                   <div v-if="loadingRequestGroups.has(group.id)" class="empty-group">正在加载接口…</div>
                   <button v-else-if="isTauri() && !searchText.trim() && !group.requestsLoaded && group.requestCount > 0" class="empty-group loadable" @click="loadGroupRequests(group)">接口未加载，点击加载</button>
                   <RequestHistoryRow
-                    v-for="request in activeRequests(group)"
+                    v-for="request in sortedRequests(group)"
                     :key="request.id"
                     :expanded="expandedHistory.has(request.id)"
                     :entries="historyByRequest.get(request.id)"
@@ -4808,7 +4760,7 @@ onBeforeUnmount(() => {
                   <div
                     :title="request.name"
                     class="request-item"
-                    :class="{ active: !selectedHistory && request.id === workspace.selectedRequestId, pinned: request.pinned, dragging: draggedRequest?.requestId === request.id, 'drop-before': requestDropTarget.id === request.id && requestDropTarget.position === 'before', 'drop-after': requestDropTarget.id === request.id && requestDropTarget.position === 'after' }"
+                    :class="{ active: request.id === displayedRequestId, pinned: request.pinned, dragging: draggedRequest?.requestId === request.id, 'drop-before': requestDropTarget.id === request.id && requestDropTarget.position === 'before', 'drop-after': requestDropTarget.id === request.id && requestDropTarget.position === 'after' }"
                     :data-group-id="group.id"
                     :data-request-id="request.id"
                     role="button"
@@ -4821,7 +4773,6 @@ onBeforeUnmount(() => {
                     <div v-if="!sidebarCompact" class="request-direct-actions" @click.stop @keydown.enter.stop>
                       <span v-if="!request.pinned" class="request-drag-handle" title="拖动排序" @pointerdown="startRequestDrag($event, group, request)"><GripVertical :size="14" /></span>
                       <button type="button" class="request-action" :aria-pressed="!!request.pinned" :title="request.pinned ? '取消置顶' : '置顶请求'" @click="togglePinRequest(group, request)"><Pin :size="13" /></button>
-                      <button type="button" class="request-action" title="归档请求" @click="archiveRequest(group, request)"><Archive :size="13" /></button>
                       <button type="button" class="request-action" title="复制到当前分组" @click="duplicateRequest(group, request)"><CopyPlus :size="13" /></button>
                       <button type="button" class="request-action danger" title="清空历史" :disabled="historyClears.has(request.id)" @click="clearInterfaceHistory(request.id, request.name)"><ListX :size="13" /></button>
                       <button type="button" class="request-action danger" title="删除请求" @click="removeRequest(group, request)"><Trash2 :size="13" /></button>
@@ -4829,49 +4780,13 @@ onBeforeUnmount(() => {
                     <button v-else class="request-action request-overflow" title="更多操作" :aria-expanded="sidebarMenuOpen('request', request.id)" @click="toggleSidebarMenu($event, 'request', request.id)" @keydown.enter.stop><Ellipsis :size="15" /></button>
                     <div v-if="sidebarCompact && sidebarMenuOpen('request', request.id)" class="sidebar-action-menu request-action-menu" @click.stop @keydown.enter.stop>
                       <button @click="togglePinRequest(group, request); closeSidebarMenu()"><Pin :size="13" /><span>{{ request.pinned ? '取消置顶' : '置顶请求' }}</span></button>
-                      <button @click="archiveRequest(group, request); closeSidebarMenu()"><Archive :size="13" /><span>归档请求</span></button>
                       <button @click="duplicateRequest(group, request); closeSidebarMenu()"><CopyPlus :size="13" /><span>复制到当前分组</span></button>
                       <button class="danger request-clear-history" :disabled="historyClears.has(request.id)" @click="closeSidebarMenu(); clearInterfaceHistory(request.id, request.name)"><ListX :size="13" /><span>清空历史</span></button>
                       <button class="danger" @click="removeRequest(group, request); closeSidebarMenu()"><Trash2 :size="13" /><span>删除请求</span></button>
                     </div>
                   </div>
                   </RequestHistoryRow>
-                  <div v-if="group.requestsLoaded && !activeRequests(group).length" class="empty-group">暂无活跃请求</div>
-                  <div v-if="archivedRequests(group).length" class="archive-section" :class="{ active: archivedRequests(group).some((request) => request.id === workspace.selectedRequestId) }">
-                    <button class="archive-heading" @click="toggleArchive(group)">
-                      <ChevronDown v-if="group.archiveExpanded || searchText.trim()" :size="13" /><ChevronRight v-else :size="13" />
-                      <Archive :size="13" /><span>归档</span><span class="archive-count">{{ archivedRequests(group).length }}</span>
-                    </button>
-                    <div v-if="group.archiveExpanded || searchText.trim()" class="archive-list">
-                      <RequestHistoryRow
-                        v-for="request in archivedRequests(group)"
-                        :key="request.id"
-                        :expanded="expandedHistory.has(request.id)"
-                        :entries="historyByRequest.get(request.id)"
-                        :selected-id="selectedHistory?.id"
-                        @toggle="toggleRequestHistory(request.id)"
-                        @select="showRequestHistory"
-                        :deleting-ids="deletingHistoryIds"
-                        @delete="deleteHistoryEntry"
-                      >
-                      <div :title="request.name" class="request-item archived" :class="{ active: !selectedHistory && request.id === workspace.selectedRequestId }" role="button" tabindex="0" @click="selectRequest(request)" @keydown.enter.prevent="selectRequest(request)">
-                        <span class="method-label" :class="methodClass(request.method)">{{ request.method }}</span>
-                        <span class="request-item-name"><span><span v-for="(part, index) in sidebarNameParts(request.name)" :key="index" :class="{ 'sidebar-caps': isSidebarCapsPart(part) }">{{ part }}</span></span></span>
-                        <div v-if="!sidebarCompact" class="request-direct-actions" @click.stop @keydown.enter.stop>
-                          <button type="button" class="request-action" title="恢复请求" @click="restoreRequest(group, request)"><ArchiveRestore :size="13" /></button>
-                          <button type="button" class="request-action danger" title="清空历史" :disabled="historyClears.has(request.id)" @click="clearInterfaceHistory(request.id, request.name)"><ListX :size="13" /></button>
-                          <button type="button" class="request-action danger" title="删除请求" @click="removeRequest(group, request)"><Trash2 :size="13" /></button>
-                        </div>
-                        <button v-else class="request-action request-overflow" title="更多操作" :aria-expanded="sidebarMenuOpen('request', request.id)" @click="toggleSidebarMenu($event, 'request', request.id)" @keydown.enter.stop><Ellipsis :size="15" /></button>
-                        <div v-if="sidebarCompact && sidebarMenuOpen('request', request.id)" class="sidebar-action-menu request-action-menu" @click.stop @keydown.enter.stop>
-                          <button @click="restoreRequest(group, request); closeSidebarMenu()"><ArchiveRestore :size="13" /><span>恢复请求</span></button>
-                          <button class="danger request-clear-history" :disabled="historyClears.has(request.id)" @click="closeSidebarMenu(); clearInterfaceHistory(request.id, request.name)"><ListX :size="13" /><span>清空历史</span></button>
-                          <button class="danger" @click="removeRequest(group, request); closeSidebarMenu()"><Trash2 :size="13" /><span>删除请求</span></button>
-                        </div>
-                      </div>
-                      </RequestHistoryRow>
-                    </div>
-                  </div>
+                  <div v-if="group.requestsLoaded && !group.requests.length" class="empty-group">暂无请求</div>
                 </div>
               </section>
             </div>
@@ -4995,7 +4910,7 @@ onBeforeUnmount(() => {
                 :key="tab.id"
                 :data-request-tab="tab.id"
                 class="request-document-tab"
-                :class="{ active: tab.id === displayedRequestId, archived: tab.archived }"
+                :class="{ active: tab.id === displayedRequestId }"
                 :style="{ width: `${tab.width}px` }"
                 role="tab"
                 :aria-selected="tab.id === displayedRequestId"
@@ -5049,7 +4964,6 @@ onBeforeUnmount(() => {
               <span v-if="editorRequestGroup.id !== editorCollection.id" class="group-parent-path">{{ editorCollection.name }} /</span>
               <input v-model="editorRequestGroup.name" :readonly="!!selectedHistory" class="collection-path" aria-label="分组名称" placeholder="分组名称" @focus="$event.currentTarget.select()" />
             </label>
-            <span v-if="editorRequest.archived" class="archived-badge"><Archive :size="13" />已归档</span>
           </div>
 
           <div class="url-bar">
@@ -5390,11 +5304,11 @@ onBeforeUnmount(() => {
 
           <section class="batch-results-section">
             <div class="batch-section-heading">
-              <div><strong>执行结果</strong><span v-if="batchResults.length">{{ batchResults.filter((item) => item.status === 'completed').length }} 完成，{{ batchResults.filter((item) => item.status === 'failed').length }} 失败</span></div>
+              <div><strong>执行结果</strong><span v-if="editorBatchResults.length">{{ editorBatchResults.filter((item) => item.status === 'completed').length }} 完成，{{ editorBatchResults.filter((item) => item.status === 'failed').length }} 失败</span></div>
             </div>
-            <div v-if="batchResults.length" class="batch-results">
+            <div v-if="editorBatchResults.length" class="batch-results">
               <div class="batch-result-head"><span>#</span><span>迭代数据</span><span>状态</span><span>耗时</span></div>
-              <div v-for="item in batchResults" :key="item.id" class="batch-result-row" :class="{ selected: item.id === selectedBatchResultId }" @click="showBatchResponse(item)">
+              <div v-for="item in editorBatchResults" :key="item.id" class="batch-result-row" :class="{ selected: item.id === editorBatchResultId }" @click="showBatchResponse(item)">
                 <span>{{ item.index + 1 }}</span>
                 <code :title="stringifyObject(item.data)">{{ stringifyObject(item.data) }}</code>
                 <span v-if="item.status === 'running'" class="batch-status running"><span class="spinner"></span>执行中</span>
@@ -5424,7 +5338,7 @@ onBeforeUnmount(() => {
         <footer>
           <span v-if="batchStopping" class="batch-stop-hint">当前请求完成后停止</span>
           <button v-if="batchRunning" class="dialog-button danger-confirm" :disabled="batchStopping" @click="stopBatchRun">{{ batchStopping ? '正在停止' : '停止' }}</button>
-          <button class="primary-button" :disabled="batchRunning || !editorRequest.batchData.trim()" @click="runBatch"><Send :size="16" />{{ batchResults.length ? '重新运行' : '开始运行' }}</button>
+          <button class="primary-button" :disabled="batchRunning || !editorRequest.batchData.trim()" @click="runBatch"><Send :size="16" />{{ editorBatchResults.length ? '重新运行' : '开始运行' }}</button>
         </footer>
       </section>
     </div>
