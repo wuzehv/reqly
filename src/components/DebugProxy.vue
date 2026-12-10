@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { message } from "@tauri-apps/plugin-dialog";
-import { ArrowLeftRight, ArrowUpRight, Check, Funnel, Link2, List, MonitorCog, Network, Pencil, Play, Plus, Settings2, ShieldCheck, ShieldPlus, Square, Trash2, X } from "@lucide/vue";
+import { ArrowLeftRight, ArrowUpRight, Check, FileInput, Funnel, Link2, List, MonitorCog, Network, Pencil, Play, Plus, Settings2, ShieldCheck, ShieldPlus, Square, Trash2, X } from "@lucide/vue";
 import SidebarResizer from "./SidebarResizer.vue";
 import AppSwitch from "./AppSwitch.vue";
 import ListenerAddressList from "./ListenerAddressList.vue";
@@ -15,9 +15,10 @@ import ScriptEditor from "./ScriptEditor.vue";
 const props = defineProps({
   desktop: Boolean,
   visible: Boolean,
+  importingCapture: Boolean,
   theme: { type: String, default: "light" },
 });
-const emit = defineEmits(["create-request-from-url", "open-url"]);
+const emit = defineEmits(["create-request-from-url", "import-capture", "open-url"]);
 const sidebarWidth = defineModel("sidebarWidth", { type: Number, required: true });
 const editorHeight = defineModel("editorHeight", { type: Number, default: 430 });
 const trafficWidth = defineModel("trafficWidth", { type: Number });
@@ -64,7 +65,7 @@ async function openAddresses() {
 const configProfileId = ref("");
 const captureId = ref("");
 const filter = ref("");
-const matchedOnly = ref(true);
+const matchedOnly = ref(false);
 const busy = ref(false);
 const ready = ref(false);
 const activeTab = ref("traffic");
@@ -562,7 +563,14 @@ function clearCaptures() {
               :headers="captureHeaders"
               :body="capture.requestBody || ''"
               :theme="theme"
-            />
+            >
+              <template #actions>
+                <button type="button" class="primary-button" title="添加到自动生成接口" :disabled="importingCapture" @click="emit('import-capture', capture)">
+                  <span v-if="importingCapture" class="spinner" aria-hidden="true"></span>
+                  <FileInput v-else :size="14" aria-hidden="true" />{{ importingCapture ? "添加中…" : "添加接口" }}
+                </button>
+              </template>
+            </RequestPane>
       </RequestWorkbench>
       <div v-else class="no-selection capture-placeholder" role="status">
         <span class="capture-placeholder-icon" aria-hidden="true">
@@ -570,7 +578,7 @@ function clearCaptures() {
           <ArrowLeftRight v-else :size="24" :stroke-width="1.6" />
         </span>
         <strong>{{ loadingCapture ? "正在读取报文…" : "请求与响应" }}</strong>
-        <span v-if="!loadingCapture">从左侧选择一条抓包记录，查看报文详情。</span>
+        <span v-if="!loadingCapture">从左侧选择一条抓包记录，查看报文详情</span>
       </div>
     </div>
   </div>
@@ -637,7 +645,6 @@ function clearCaptures() {
 .debug-list { min-height: 0; overflow: hidden; grid-template-rows: auto minmax(0, 1fr); }
 .debug-traffic { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
 .debug-traffic > button { flex-shrink: 0; }
-#debug-traffic-list .debug-traffic { overflow-y: scroll; scrollbar-gutter: stable; }
 .debug-traffic-row { display: grid; gap: 4px; padding: 6px 7px; border: 0; border-bottom: 1px solid var(--line-soft); background: transparent; color: var(--text); text-align: left; cursor: pointer; }
 .debug-traffic-line { display: grid; grid-template-columns: 13px auto minmax(0,1fr) auto; align-items: center; gap: 5px; }
 .debug-route-line { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 6px; padding-left: 18px; color: var(--muted); font-size: 11px; }

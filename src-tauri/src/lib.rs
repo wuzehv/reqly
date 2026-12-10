@@ -747,6 +747,7 @@ pub fn run() {
             backup::take_restored_session,
             debug_proxy::load_debug_proxy,
             debug_proxy::load_debug_proxy_capture,
+            debug_proxy::save_debug_proxy_capture_body,
             debug_proxy::save_debug_proxy_profiles,
             debug_proxy::save_debug_proxy_port,
             debug_proxy::start_debug_proxy,

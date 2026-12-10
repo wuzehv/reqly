@@ -42,10 +42,10 @@ const bodyType = computed(() => {
 </script>
 
 <template>
-  <div class="url-bar" :class="{ 'capture-url-bar': readOnly }">
+  <div class="url-bar" :class="{ 'capture-url-bar': readOnly, 'capture-url-actions': readOnly && $slots.actions }">
     <span v-if="readOnly" class="method-select captured-method" :class="`method-${method.toLowerCase()}`" aria-label="请求方法">{{ method }}</span>
     <select v-else :value="method" aria-label="请求方法" class="method-select" :class="`method-${method.toLowerCase()}`" @change="$emit('update:method', $event.target.value)">
-      <option v-for="option in methods" :key="option" :class="`method-${option.toLowerCase()}`">{{ option }}</option>
+      <option v-for="option in methods.includes(method) ? methods : [...methods, method]" :key="option" :class="`method-${option.toLowerCase()}`">{{ option }}</option>
     </select>
     <input :value="url" :readonly="readOnly" aria-label="请求地址" class="url-input" placeholder="https://api.example.com/users" @input="$emit('update:url', $event.target.value)" @keydown.enter="!readOnly && $emit('send')" />
     <slot name="actions" />
@@ -71,5 +71,7 @@ const bodyType = computed(() => {
 
 <style scoped>
 .url-bar.capture-url-bar { grid-template-columns: minmax(76px, 104px) minmax(0, 1fr); }
+.url-bar.capture-url-actions { grid-template-columns: minmax(0, 76px) minmax(0, 1fr) auto; padding-inline: 12px; }
+.capture-url-actions > :last-child { align-self: center; margin-inline-start: 8px; }
 .captured-method { display: flex; align-items: center; width: max-content; min-width: 100%; cursor: text; }
 </style>

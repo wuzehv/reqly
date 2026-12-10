@@ -15,6 +15,7 @@ import ListenerAddressToggle from "./components/ListenerAddressToggle.vue";
 import RequestBodyEditor from "./components/RequestBodyEditor.vue";
 import RequestFormFields from "./components/RequestFormFields.vue";
 import { isStructuredJson } from "./services/bodyFormat.js";
+import { requestDataFromCapture } from "./services/captureImport.js";
 import ScriptEditor from "./components/ScriptEditor.vue";
 import WorkspaceBackups from "./components/WorkspaceBackups.vue";
 import DebugProxy from "./components/DebugProxy.vue";
@@ -212,6 +213,7 @@ const formImportMode = ref("auto");
 const formImportStrategy = ref("replace");
 const formImportError = ref("");
 const curlImportOpen = ref(false);
+const captureImporting = ref(false);
 const curlImportText = ref("");
 const curlImportError = ref("");
 const curlImporting = ref(false);
@@ -1127,7 +1129,7 @@ const methodClass = (method) => `method-${method.toLowerCase()}`;
 const sidebarNameParts = (value) => String(value || "").split(/([A-Z][A-Z0-9_-]*[A-Z0-9])/g).filter(Boolean);
 const isSidebarCapsPart = (value) => /^[A-Z][A-Z0-9_-]*[A-Z0-9]$/.test(value);
 function isGeneratedCollection(collection) {
-  return collection.generatedSource === "response-url" || collection.name === "自动生成接口";
+  return ["response-url", "capture"].includes(collection.generatedSource) || collection.name === "自动生成接口";
 }
 
 function generatedCollectionsLast(collections) {
@@ -1161,6 +1163,37 @@ function temporaryRequestName(url) {
   }
 }
 
+const generatedRequestCollectionName = "自动生成接口";
+
+function findGeneratedRequestCollection() {
+  return workspace.collections.find((item) => item.generatedSource === "response-url" || item.name === generatedRequestCollectionName);
+}
+
+function makeGeneratedRequestCollection() {
+  return {
+    id: uid(),
+    name: generatedRequestCollectionName,
+    expanded: true,
+    generatedSource: "response-url",
+    cookiePolicy: "environment",
+    preScriptProfileId: "",
+    preScriptPlaceholders: [],
+    requests: [],
+    requestCount: 0,
+    requestsLoaded: true,
+    groups: [],
+  };
+}
+
+function uniqueGeneratedRequestName(collection, url) {
+  const baseName = temporaryRequestName(url);
+  const existingNames = new Set(collection.requests.map((request) => request.name));
+  let requestName = baseName;
+  let suffix = 2;
+  while (existingNames.has(requestName)) requestName = `${baseName} ${suffix++}`;
+  return requestName;
+}
+
 async function createTemporaryRequestFromUrl(url) {
   let parsed;
   try {
@@ -1170,32 +1203,14 @@ async function createTemporaryRequestFromUrl(url) {
     showNotice(`无法创建接口：${formatError(error)}`);
     return;
   }
-  const collectionName = "自动生成接口";
-  let collection = workspace.collections.find((item) => item.generatedSource === "response-url" || item.name === collectionName);
+  let collection = findGeneratedRequestCollection();
   if (!collection) {
-    collection = {
-      id: uid(),
-      name: collectionName,
-      expanded: true,
-      generatedSource: "response-url",
-      cookiePolicy: "environment",
-      preScriptProfileId: "",
-      preScriptPlaceholders: [],
-      requests: [],
-      requestCount: 0,
-      requestsLoaded: true,
-      groups: [],
-    };
+    collection = makeGeneratedRequestCollection();
     workspace.collections.push(collection);
   } else if (isTauri() && !collection.requestsLoaded) {
     await loadGroupRequests(collection);
   }
-  const baseName = temporaryRequestName(url);
-  const existingNames = new Set(collection.requests.map((request) => request.name));
-  let requestName = baseName;
-  let suffix = 2;
-  while (existingNames.has(requestName)) requestName = `${baseName} ${suffix++}`;
-  const request = makeRequest(requestName, url);
+  const request = makeRequest(uniqueGeneratedRequestName(collection, url), url);
   syncParamsFromUrl(request);
   if (isTauri()) {
     cacheRequestDetail(request);
@@ -1206,7 +1221,7 @@ async function createTemporaryRequestFromUrl(url) {
   collection.requestCount = collection.requests.length;
   collection.expanded = true;
   await changeSelectedRequest(request.id);
-  showNotice(`已添加到“${collectionName}”：${request.name}`);
+  showNotice(`已添加到“${collection.name}”：${request.name}`);
 }
 
 async function openResponseUrl(url) {
@@ -2695,6 +2710,56 @@ function requestFromCurl(parsed, harEntry) {
   return request;
 }
 
+async function importCaptureRequest(capture) {
+  if (captureImporting.value || backupBusy.value) return;
+  captureImporting.value = true;
+  try {
+    await addCaptureRequest(capture);
+  } catch (error) {
+    showNotice(`导入抓包请求失败：${formatError(error)}`);
+  } finally {
+    captureImporting.value = false;
+  }
+}
+
+async function addCaptureRequest(capture) {
+  const url = new URL(capture.url);
+  if (!["http:", "https:"].includes(url.protocol)) throw new Error("仅支持 HTTP/HTTPS 请求");
+  const data = requestDataFromCapture(capture, pair);
+  const binaryPath = data.bodyType === "binary"
+    ? await invoke("save_debug_proxy_capture_body", { id: capture.id })
+    : "";
+  const existingCollection = findGeneratedRequestCollection();
+  if (existingCollection && !existingCollection.requestsLoaded) await loadGroupRequests(existingCollection);
+  const target = existingCollection ?? makeGeneratedRequestCollection();
+  const request = makeRequest(uniqueGeneratedRequestName(target, capture.url), capture.url);
+  Object.assign(request, data);
+  if (binaryPath) {
+    request.bodies.binary = binaryPath;
+    request.body = binaryPath;
+  }
+  target.requests.push(request);
+  target.requestCount = target.requests.length;
+  if (!existingCollection) workspace.collections.push(target);
+  clearTimeout(saveTimer);
+  try {
+    await persist(true);
+  } catch (error) {
+    if (!existingCollection) {
+      workspace.collections = workspace.collections.filter(({ id }) => id !== target.id);
+    } else {
+      target.requests = target.requests.filter(({ id }) => id !== request.id);
+      target.requestCount = target.requests.length;
+    }
+    throw error;
+  }
+  target.expanded = true;
+  cacheRequestDetail(request);
+  setDebugProxyWorkspace(false);
+  await changeSelectedRequest(request.id);
+  showNotice(`已添加到“${target.name}”`);
+}
+
 async function importCurlCommand() {
   const command = curlImportText.value.trim();
   if (!command || curlImporting.value) return;
@@ -4040,7 +4105,7 @@ async function saveDirtyRequest(id, snapshot) {
 }
 
 async function prepareWorkspaceBackup() {
-  if (sendingRequestIds.size || batchRunning.value || importingArtifact.value || curlImporting.value) {
+  if (sendingRequestIds.size || batchRunning.value || importingArtifact.value || curlImporting.value || captureImporting.value) {
     throw new Error("请等待正在执行的请求或导入结束");
   }
   await nextTick();
@@ -4568,7 +4633,7 @@ onBeforeUnmount(() => {
     <div v-if="noticeMessage" class="app-notice" :class="{ 'with-update': updateNoticeVisible }"><AlertTriangle :size="16" /><span>{{ noticeMessage }}</span></div>
 
     <main v-if="debugProxyMounted" v-show="debugProxyWorkspace" class="debug-proxy-workspace" aria-label="抓包代理" :inert="backupBusy">
-      <DebugProxy v-model:sidebar-width="workspace.appearance.sidebarWidth" v-model:traffic-width="workspace.appearance.trafficWidth" v-model:editor-height="workspace.appearance.requestEditorHeight" :desktop="isTauri()" :visible="debugProxyWorkspace" :theme="workspace.appearance.mode" @create-request-from-url="setDebugProxyWorkspace(false); createTemporaryRequestFromUrl($event)" @open-url="openResponseUrl" />
+      <DebugProxy v-model:sidebar-width="workspace.appearance.sidebarWidth" v-model:traffic-width="workspace.appearance.trafficWidth" v-model:editor-height="workspace.appearance.requestEditorHeight" :desktop="isTauri()" :visible="debugProxyWorkspace" :theme="workspace.appearance.mode" :importing-capture="captureImporting" @import-capture="importCaptureRequest" @create-request-from-url="setDebugProxyWorkspace(false); createTemporaryRequestFromUrl($event)" @open-url="openResponseUrl" />
     </main>
     <div v-show="!debugProxyWorkspace" class="workspace-layout workspace-split" :inert="backupBusy" :style="{ '--sidebar-width': `${workspace.appearance.sidebarWidth || 252}px` }">
       <aside id="request-sidebar" class="sidebar" :class="{ 'sidebar-compact': sidebarCompact, 'sidebar-hide-counts': sidebarHideCounts }">
@@ -5123,9 +5188,9 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="curlImportOpen" class="curl-import-backdrop" @click.self="closeCurlImport">
-      <form class="curl-import-dialog" @submit.prevent="importCurlCommand">
+      <form class="curl-import-dialog" role="dialog" aria-modal="true" aria-labelledby="request-import-title" @submit.prevent="importCurlCommand">
         <header>
-          <div><span class="curl-import-icon"><ClipboardPaste :size="17" /></span><h2>导入 cURL</h2></div>
+          <div><span class="curl-import-icon"><ClipboardPaste :size="17" /></span><h2 id="request-import-title">导入 cURL</h2></div>
           <button type="button" class="dialog-button danger-outline" :disabled="curlImporting" @click="closeCurlImport"><X :size="14" />关闭</button>
         </header>
         <div class="curl-import-body">
@@ -5152,7 +5217,8 @@ onBeforeUnmount(() => {
                   :key="target.id"
                   type="button"
                   :class="{ active: target.id === curlImportTargetId }"
-                  @mousedown.prevent="selectCurlImportTarget(target.id)"
+                  @mousedown.prevent
+                  @click="selectCurlImportTarget(target.id)"
                 >
                   <Folder :size="14" />
                   <span><strong :title="target.label">{{ target.label }}</strong><small>{{ target.kind }}</small></span>

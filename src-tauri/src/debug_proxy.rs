@@ -232,6 +232,43 @@ pub async fn load_debug_proxy_capture(
 }
 
 #[tauri::command]
+pub async fn save_debug_proxy_capture_body(
+    app: AppHandle,
+    manager: State<'_, Manager>,
+    id: String,
+) -> Result<String, String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    backup::ensure_no_pending_restore()?;
+    let capture = manager
+        .captures
+        .lock()
+        .map_err(|_| "抓包记录锁不可用")?
+        .iter()
+        .find(|capture| capture.id == id)
+        .cloned()
+        .ok_or("抓包记录已清除或过期")?;
+    let (_, encoded) = capture
+        .request_body
+        .strip_prefix('[')
+        .and_then(|body| body.split_once(" · Base64]\n"))
+        .ok_or("抓包记录没有二进制请求体")?;
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|error| error.to_string())?;
+    let dir = storage::active_data_dir(&app)?.join("attachments");
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let mut file = tempfile::Builder::new()
+        .prefix("capture-")
+        .suffix(".bin")
+        .tempfile_in(dir)
+        .map_err(|error| error.to_string())?;
+    file.write_all(&bytes).map_err(|error| error.to_string())?;
+    let (_, path) = file.keep().map_err(|error| error.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
 pub async fn save_debug_proxy_profiles(
     app: AppHandle,
     manager: State<'_, Manager>,
