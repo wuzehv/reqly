@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { message } from "@tauri-apps/plugin-dialog";
-import { ArrowLeftRight, ArrowUpRight, Check, Link2, List, MonitorCog, Network, Pencil, Play, Plus, Settings2, ShieldCheck, ShieldPlus, Square, Trash2, X } from "@lucide/vue";
+import { ArrowLeftRight, ArrowUpRight, Check, Funnel, Link2, List, MonitorCog, Network, Pencil, Play, Plus, Settings2, ShieldCheck, ShieldPlus, Square, Trash2, X } from "@lucide/vue";
 import SidebarResizer from "./SidebarResizer.vue";
 import AppSwitch from "./AppSwitch.vue";
 import ListenerAddressList from "./ListenerAddressList.vue";
@@ -45,6 +45,7 @@ const port = ref(null);
 const savedPort = ref(null);
 const listenerAddresses = ref(null);
 const addressDialog = ref(null);
+const addressDismissedByEsc = ref(false);
 watch([() => status.value?.address, () => props.visible], () => addressDialog.value?.close());
 
 async function openAddresses() {
@@ -102,6 +103,24 @@ const visibleCaptures = computed(() => {
 const selectedCapture = computed(() => visibleCaptures.value.find((item) => item.id === captureId.value && item.method !== "CONNECT"));
 const capture = ref(null);
 const loadingCapture = ref(false);
+const requestTab = ref("params");
+const captureRequestTabs = new Map();
+
+function selectCaptureRequestTab(tab) {
+  if (capture.value && requestTab.value !== tab) {
+    captureRequestTabs.set(capture.value.id, tab);
+  }
+  requestTab.value = tab;
+}
+
+watch(captures, (items) => {
+  if (!captureRequestTabs.size) return;
+  const ids = new Set(items.map(({ id }) => id));
+  for (const id of captureRequestTabs.keys()) {
+    if (!ids.has(id)) captureRequestTabs.delete(id);
+  }
+});
+
 watch(() => selectedCapture.value?.id, async (id, _, onCleanup) => {
   let current = true;
   onCleanup(() => { current = false; });
@@ -110,7 +129,10 @@ watch(() => selectedCapture.value?.id, async (id, _, onCleanup) => {
   if (!id) return;
   try {
     const detail = await invoke("load_debug_proxy_capture", { id });
-    if (current) capture.value = detail;
+    if (current) {
+      requestTab.value = captureRequestTabs.get(id) ?? (detail.requestBody ? "body" : "params");
+      capture.value = detail;
+    }
   } catch (reason) {
     if (current) {
       captureId.value = "";
@@ -121,7 +143,6 @@ watch(() => selectedCapture.value?.id, async (id, _, onCleanup) => {
   }
 });
 const detailTab = ref("body");
-const requestTab = ref("params");
 const detailFullscreen = ref(false);
 const captureParams = computed(() => {
   try {
@@ -396,7 +417,7 @@ function clearCaptures() {
 
 <template>
   <p v-if="!desktop" class="debug-muted">抓包代理可在 Reqly 桌面端使用。</p>
-  <div v-else class="debug-proxy" :aria-busy="busy">
+  <div v-else class="debug-proxy" :aria-busy="busy" :class="{ 'address-esc-return': addressDismissedByEsc }" @keydown.tab.capture="addressDismissedByEsc = false">
     <header v-if="ready" class="debug-toolbar">
       <div class="setting-status-row debug-status debug-toolbar-group" :class="{ running: status || savingPort }" role="status">
         <input
@@ -423,7 +444,7 @@ function clearCaptures() {
         </span>
         <button v-if="status" type="button" class="icon-button listener-control listener-stop" title="停止监听" aria-label="停止监听" :disabled="busy" @click="perform(stop)"><Square :size="16" fill="currentColor" aria-hidden="true" /></button>
         <button v-else type="button" class="icon-button listener-control listener-start" title="启动监听" aria-label="启动监听" :disabled="busy" @click="perform(async () => updateStatus(await invoke('start_debug_proxy', { profileId: configProfileId || null })))"><Play :size="16" fill="currentColor" aria-hidden="true" /></button>
-        <button type="button" class="dialog-button" aria-haspopup="dialog" aria-controls="proxy-address-dialog" :disabled="busy || !status" @click="perform(openAddresses)">
+        <button type="button" class="dialog-button debug-address-trigger" aria-haspopup="dialog" aria-controls="proxy-address-dialog" :disabled="busy || !status" @click="perform(openAddresses)">
           <Link2 :size="14" aria-hidden="true" /><span>查看地址</span>
         </button>
       </div>
@@ -448,7 +469,7 @@ function clearCaptures() {
         </div>
       </nav>
     </header>
-    <dialog id="proxy-address-dialog" ref="addressDialog" class="debug-address-dialog" aria-labelledby="proxy-address-title">
+    <dialog id="proxy-address-dialog" ref="addressDialog" class="debug-address-dialog" aria-labelledby="proxy-address-title" @cancel="addressDismissedByEsc = true">
       <header>
         <h3 id="proxy-address-title">代理地址</h3>
         <button type="button" class="dialog-button danger-outline" autofocus @click="addressDialog.close()"><X :size="14" aria-hidden="true" /><span>关闭</span></button>
@@ -490,7 +511,9 @@ function clearCaptures() {
         <p v-else class="debug-muted debug-select-hint">选择一套配置查看或编辑。</p>
       </section>
     </div>
-    <div v-else-if="ready" ref="trafficPanel" class="debug-flow workspace-split" :style="{ '--sidebar-width': `${visibleTrafficWidth}px`, '--sidebar-min-width': `${trafficMinWidth}px` }">
+    <div v-else-if="ready" ref="trafficPanel" class="debug-flow workspace-split"
+      :class="{ 'capture-placeholders-aligned': !visibleCaptures.length && !capture }"
+      :style="{ '--sidebar-width': `${visibleTrafficWidth}px`, '--sidebar-min-width': `${trafficMinWidth}px` }">
       <section id="debug-traffic-list" class="debug-card debug-list" aria-label="抓包记录">
         <div class="debug-bar debug-captures">
           <input v-model="filter" type="search" placeholder="搜索抓包记录" aria-label="搜索抓包记录" />
@@ -509,7 +532,16 @@ function clearCaptures() {
             </span>
           </button>
         </div>
-        <p v-else class="debug-muted">{{ captures.length ? "没有符合筛选条件的记录" : "暂无抓包记录" }}</p>
+        <div v-else class="no-selection capture-placeholder capture-list-placeholder" role="status">
+          <span class="capture-placeholder-icon" aria-hidden="true">
+            <component :is="captures.length ? Funnel : List" :size="24" :stroke-width="1.6" />
+          </span>
+          <div class="capture-list-copy">
+            <strong>{{ captures.length ? "没有符合筛选条件的记录" : "暂无抓包记录" }}</strong>
+            <span v-if="captures.length">{{ filter.trim() ? "试试其他搜索关键词" : "关闭「仅显示命中」可查看其他记录" }}</span>
+            <span v-else>{{ status ? "等待请求经过抓包代理" : "启动监听后即可抓包" }}</span>
+          </div>
+        </div>
       </section>
       <SidebarResizer v-model="visibleTrafficWidth" :min-width="trafficMinWidth" :max-width="trafficMaxWidth" controls="debug-traffic-list" label="调整抓包列表宽度" />
       <RequestWorkbench v-if="capture"
@@ -522,7 +554,8 @@ function clearCaptures() {
           <p v-if="capture.error" class="debug-error">{{ capture.error }}</p>
             <RequestPane
               read-only
-              v-model:tab="requestTab"
+              :tab="requestTab"
+              @update:tab="selectCaptureRequestTab"
               :method="capture.method"
               :url="capture.url"
               :params="captureParams"
@@ -550,6 +583,10 @@ function clearCaptures() {
 .debug-toolbar-group + .debug-toolbar-group { position: relative; margin-left: 10px; padding-left: 11px; }
 .debug-toolbar-group + .debug-toolbar-group::before { content: ""; position: absolute; left: 0; top: 50%; height: 16px; border-left: 1px solid var(--line); transform: translateY(-50%); }
 .debug-toolbar :is(.dialog-button, .primary-button), .debug-address-dialog .dialog-button { height: 30px; min-width: 0; padding-inline: 9px; }
+.address-esc-return .debug-address-trigger:focus-visible,
+.address-esc-return .debug-address-dialog .dialog-button:focus-visible {
+  outline: none;
+}
 .debug-proxy > p { padding: 0 14px; }
 .debug-address-dialog { width: min(420px, 90vw); max-height: 75vh; margin: auto; padding: 16px; overflow: auto; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--text); font: inherit; }
 .debug-address-dialog::backdrop { background: rgb(0 0 0 / 36%); }
@@ -575,7 +612,7 @@ function clearCaptures() {
 .debug-port-action:hover { background: var(--panel-soft); }
 .debug-port-input { width: 72px; height: 23px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; color: var(--text); background: var(--panel); }
 .debug-card { display: grid; gap: 8px; min-width: 0; border: 1px solid var(--line); border-radius: 5px; padding: 8px; background: var(--panel); }
-.debug-config-list, .debug-card.debug-config { padding: 12px; border: 0; border-radius: 0; }
+.debug-card.debug-list, .debug-card.debug-config { padding: 12px; border: 0; border-radius: 0; }
 .debug-config-list > .debug-bar { align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line-soft); }
 .debug-profile-hint { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); }
 .debug-profile-hint > span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
@@ -623,5 +660,35 @@ function clearCaptures() {
 .request-workbench.debug-capture-workbench { min-width: 0; }
 .capture-placeholder { min-width: 0; padding: 20px; text-align: center; }
 .capture-placeholder-icon { display: grid; place-items: center; width: 48px; height: 48px; margin-bottom: 3px; border-radius: 12px; color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--panel)); }
+.capture-placeholders-aligned {
+  grid-template-rows: minmax(0, 1fr) auto auto auto minmax(0, 1fr);
+  row-gap: 9px;
+}
+.capture-placeholders-aligned > :is(.debug-list, .sidebar-resizer, .capture-placeholder) {
+  grid-row: 1 / -1;
+}
+.capture-placeholders-aligned > .debug-list {
+  grid-template-rows: subgrid;
+  row-gap: normal;
+}
+.capture-placeholders-aligned .debug-captures {
+  grid-row: 1;
+  align-self: start;
+}
+.capture-placeholders-aligned .capture-placeholder {
+  display: grid;
+  grid-template-rows: subgrid;
+  justify-content: stretch;
+  justify-items: center;
+  align-items: start;
+}
+.capture-list-placeholder { padding: 0; }
+.capture-list-copy { display: flex; flex-direction: column; gap: 9px; }
+.capture-placeholders-aligned .capture-list-placeholder { grid-row: 2 / 5; }
+.capture-placeholders-aligned .capture-list-copy { grid-row: 2 / 4; justify-self: stretch; contain: size; }
+.capture-placeholders-aligned > .capture-placeholder { grid-column: 3; }
+.capture-placeholders-aligned > .capture-placeholder > :nth-child(1) { grid-row: 2; }
+.capture-placeholders-aligned > .capture-placeholder > :nth-child(2) { grid-row: 3; }
+.capture-placeholders-aligned > .capture-placeholder > :nth-child(3) { grid-row: 4; }
 .debug-select-hint { margin: auto; align-self: center; }
 </style>

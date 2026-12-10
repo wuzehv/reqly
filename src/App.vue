@@ -286,6 +286,7 @@ const resizingConsole = ref(false);
 const resizingSettings = ref(false);
 const resizingTemplateList = ref(false);
 const requestSessions = new Map();
+const requestTabPreferences = new Map();
 const expandedHistory = reactive(new Set());
 const historyByRequest = reactive(new Map());
 const historyLoadTokens = new Map();
@@ -955,24 +956,13 @@ function requestBodyValue(request, environmentId = workspace.activeEnvironmentId
 
 function initialRequestTab(request) {
   if (!request) return "params";
-  const enabledRows = (rows) => (rows || []).filter((item) => item.enabled && item.key?.trim());
+  const enabledField = (item) => item.enabled && item.key?.trim();
   const hasBody = request.bodyType === "form"
-    ? enabledRows(request.formBody).length > 0
+    ? request.formBody?.some(enabledField)
     : request.bodyType === "formdata"
-      ? enabledRows(request.formData).some((item) => item.type !== "file" || requestValue(item)?.trim())
+      ? request.formData?.some((item) => enabledField(item) && (item.type !== "file" || requestValue(item)?.trim()))
       : Boolean(rawBodyType(request.bodyType) && requestBodyValue(request)?.trim());
-  if (hasBody) return "body";
-  if (enabledRows(request.params).length) return "params";
-
-  const hasCustomHeaders = enabledRows(request.headers).some((item) =>
-    item.key.trim().toLowerCase() !== "accept"
-    || requestValue(item)?.trim().toLowerCase() !== "application/json",
-  );
-  if (hasCustomHeaders || (request.cookieMode && request.cookieMode !== "inherit")) return "headers";
-
-  const script = request.postScript?.trim();
-  if (script && script !== defaultPostScript.trim()) return "post";
-  return "params";
+  return hasBody ? "body" : "params";
 }
 
 function setRequestBodyValue(request, value, environmentId = workspace.activeEnvironmentId) {
@@ -1017,16 +1007,19 @@ function focusBodyEditor(bodyType) {
   });
 }
 
+function restoreRequestTab(request) {
+  return requestTabPreferences.get(request?.id) ?? initialRequestTab(request);
+}
+
 function selectRequestTab(tabId) {
   if (selectedHistory.value) {
     historyRequestTab.value = tabId;
   } else {
-    activeTab.value = tabId;
-    const id = workspace.selectedRequestId;
-    if (id) {
-      const session = requestSessions.get(id) || {};
-      requestSessions.set(id, { ...session, activeTab: tabId });
+    const id = selectedRequest.value?.id;
+    if (id && openRequestIds.value.includes(id) && activeTab.value !== tabId) {
+      requestTabPreferences.set(id, tabId);
     }
+    activeTab.value = tabId;
   }
   if (tabId === "body") {
     focusBodyEditor(editorRequest.value?.bodyType);
@@ -2133,6 +2126,7 @@ async function changeSelectedRequest(id) {
     return;
   }
   if (id === workspace.selectedRequestId && selectedRequest.value) {
+    if (!openRequestIds.value.includes(id)) activeTab.value = restoreRequestTab(selectedRequest.value);
     addOpenRequestTab(id);
     return;
   }
@@ -4065,6 +4059,7 @@ async function prepareWorkspaceBackup() {
     visibleRequestIds: visibleRequestIds.value,
     recentRequestIds: recentRequestIds.value,
     requestSessions: [...requestSessions],
+    requestTabPreferences: [...requestTabPreferences],
     scriptLogs: JSON.parse(stringifyObject(scriptLogs.value)),
     consoleOpen: consoleOpen.value,
     consoleUnread: consoleUnread.value,
@@ -4095,15 +4090,23 @@ async function restoreWorkspaceSession() {
   if (Array.isArray(session.requestSessions)) {
     for (const entry of session.requestSessions) {
       if (!Array.isArray(entry) || !validIds.has(entry[0]) || !entry[1] || typeof entry[1] !== "object") continue;
-      requestSessions.set(entry[0], entry[1]);
+      const [id, { activeTab: legacyTab, ...requestSession }] = entry;
+      if (openIds.has(id) && typeof legacyTab === "string") requestTabPreferences.set(id, legacyTab);
+      requestSessions.set(id, requestSession);
     }
   }
+  if (Array.isArray(session.requestTabPreferences)) {
+    for (const entry of session.requestTabPreferences) {
+      if (!Array.isArray(entry) || !openIds.has(entry[0]) || typeof entry[1] !== "string") continue;
+      requestTabPreferences.set(entry[0], entry[1]);
+    }
+  }
+  activeTab.value = restoreRequestTab(selectedRequest.value);
   const selected = requestSessions.get(workspace.selectedRequestId);
   if (selected) {
     const execution = sessionExecutionResult(selected);
     response.value = execution.response;
     errorMessage.value = execution.error;
-    activeTab.value = selected.activeTab || initialRequestTab(selectedRequest.value);
     responseTab.value = selected.responseTab || "body";
     batchResults.value = Array.isArray(selected.batchResults) ? selected.batchResults : [];
     selectedBatchResultId.value = selected.selectedBatchResultId || "";
@@ -4132,8 +4135,8 @@ watch(sidebarCompact, closeSidebarMenu);
 
 watch(
   () => selectedRequest.value?.id,
-  (id) => {
-    activeTab.value = requestSessions.get(id)?.activeTab || initialRequestTab(selectedRequest.value);
+  () => {
+    activeTab.value = restoreRequestTab(selectedRequest.value);
   },
   { immediate: true },
 );
@@ -4147,6 +4150,13 @@ watch(
     recentRequestIds.value = [id, ...recentRequestIds.value.filter((recentId) => recentId !== id)];
   },
 );
+
+watch(() => [...openRequestIds.value], (ids, previousIds) => {
+  const openIds = new Set(ids);
+  for (const id of previousIds) {
+    if (!openIds.has(id)) requestTabPreferences.delete(id);
+  }
+}, { flush: "sync" });
 
 watch(() => [...openRequestIds.value], (ids) => {
   const openIds = new Set(ids);
