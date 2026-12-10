@@ -6,8 +6,19 @@ import { listen } from "@tauri-apps/api/event";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import ResponseViewer from "./components/ResponseViewer.vue";
+import RequestPane from "./components/RequestPane.vue";
+import RequestWorkbench from "./components/RequestWorkbench.vue";
+import RequestFields from "./components/RequestFields.vue";
+import AppSwitch from "./components/AppSwitch.vue";
+import ListenerAddressList from "./components/ListenerAddressList.vue";
+import ListenerAddressToggle from "./components/ListenerAddressToggle.vue";
+import RequestBodyEditor from "./components/RequestBodyEditor.vue";
+import RequestFormFields from "./components/RequestFormFields.vue";
+import { isStructuredJson } from "./services/bodyFormat.js";
 import ScriptEditor from "./components/ScriptEditor.vue";
 import WorkspaceBackups from "./components/WorkspaceBackups.vue";
+import DebugProxy from "./components/DebugProxy.vue";
+import SidebarResizer from "./components/SidebarResizer.vue";
 import RequestHistoryRow from "./components/RequestHistoryRow.vue";
 import { captureHistoryParameters, historyRequestData, resolveHistoryUrlParameters, readBrowserHistory, readBrowserHistoryEntry, saveBrowserHistory, clearBrowserHistory, deleteBrowserHistoryEntry } from "./services/requestHistory.js";
 import {
@@ -22,7 +33,6 @@ import {
   CopyPlus,
   Download,
   Ellipsis,
-  FileJson,
   FileInput,
   FileUp,
   Folder,
@@ -43,6 +53,8 @@ import {
   Server,
   Settings2,
   Sparkles,
+  Square,
+  Table2,
   Sun,
   Terminal,
   Trash2,
@@ -188,7 +200,6 @@ const settingsEnvironmentId = ref(workspace.activeEnvironmentId);
 const mcpRuntime = reactive({ running: false, port: null, applying: false, error: "" });
 const mcpAddresses = ref([]);
 const mcpAddressesOpen = ref(false);
-const copiedMcpAddress = ref("");
 const artifactImportInput = ref(null);
 const importingArtifact = ref(false);
 const importProgress = reactive({ open: false, percent: 0, label: "" });
@@ -245,6 +256,8 @@ const subNamespaceParent = ref("");
 const subNamespaceDraft = ref("");
 const collapsedNamespaces = reactive({});
 const collapsedSettings = reactive({ theme: true, accent: true, mcp: true, proxy: true, variables: false, backups: true, about: true });
+const debugProxyWorkspace = ref(false);
+const debugProxyMounted = ref(false);
 const appVersion = ref("");
 const updaterState = reactive({
   checking: false,
@@ -269,8 +282,6 @@ const confirmDialog = reactive({
   cancelLabel: "取消",
   resolve: null,
 });
-const resizingSidebar = ref(false);
-const resizingRequest = ref(false);
 const resizingConsole = ref(false);
 const resizingSettings = ref(false);
 const resizingTemplateList = ref(false);
@@ -331,16 +342,17 @@ function toggleConsole() {
   if (consoleOpen.value) consoleUnread.value = 0;
 }
 
-function askConfirm({ title, message, confirmLabel = "确认", cancelLabel = "取消" }) {
+function askConfirm({ title, message, confirmLabel = "确认", cancelLabel = "取消", destructive = true }) {
   if (confirmDialog.resolve) confirmDialog.resolve(false);
   confirmDialog.title = title;
   confirmDialog.message = message;
   confirmDialog.confirmLabel = confirmLabel;
+  confirmDialog.destructive = destructive;
   confirmDialog.cancelLabel = cancelLabel;
   confirmDialog.open = true;
   return new Promise((resolve) => {
     confirmDialog.resolve = resolve;
-    nextTick(() => document.querySelector(".confirm-dialog .danger-confirm")?.focus());
+    nextTick(() => document.querySelector(".confirm-dialog button[type=submit]")?.focus());
   });
 }
 
@@ -783,12 +795,6 @@ const editorResponseTab = computed({
     else responseTab.value = value;
   },
 });
-const requestConfigTabs = [
-  { id: "params", label: "参数" },
-  { id: "headers", label: "请求头" },
-  { id: "body", label: "Body" },
-  { id: "post", label: "Post Script" },
-];
 
 const curlImportTargets = computed(() => generatedCollectionsLast(workspace.collections).flatMap((collection) => [
   { id: collection.id, label: collection.name, kind: "一级集合" },
@@ -2171,16 +2177,6 @@ function addFormDataRow(request) {
   nextTick(() => document.querySelector(`[data-row-key="${item.id}"]`)?.focus());
 }
 
-function isStructuredJson(value) {
-  if (!value?.trim()) return false;
-  try {
-    const parsed = JSON.parse(value);
-    return parsed !== null && typeof parsed === "object";
-  } catch {
-    return false;
-  }
-}
-
 function usesJsonEditor(item) {
   return Boolean(jsonValueEditors[item.id]) || isStructuredJson(requestValue(item));
 }
@@ -2463,19 +2459,12 @@ async function toggleMcpAddresses() {
     return;
   }
   try {
-    mcpAddresses.value = await invoke("get_mcp_addresses", { port: Number(workspace.mcp.port) });
+    const addresses = await invoke("get_listener_addresses", { port: Number(workspace.mcp.port) });
+    mcpAddresses.value = addresses.map(address => `${address}/mcp`);
     mcpAddressesOpen.value = true;
   } catch (error) {
     mcpRuntime.error = formatError(error);
   }
-}
-
-async function copyMcpAddress(address) {
-  await navigator.clipboard.writeText(address);
-  copiedMcpAddress.value = address;
-  window.setTimeout(() => {
-    if (copiedMcpAddress.value === address) copiedMcpAddress.value = "";
-  }, 1200);
 }
 
 async function downloadArtifact(format, data, name) {
@@ -2545,6 +2534,7 @@ async function chooseImportPreScriptStrategy(conflict) {
     message: `工作区已存在“${conflict.profileName}”。使用现有模板不会修改其脚本内容；新增副本会创建带随机编号的新模板。`,
     confirmLabel: "使用现有",
     cancelLabel: "新增副本",
+    destructive: false,
   });
   return useExisting ? "reuse" : "create";
 }
@@ -3029,48 +3019,6 @@ async function importArtifactFile(event) {
   } finally {
     importingArtifact.value = false;
   }
-}
-
-function resizeSidebar(event) {
-  if (!resizingSidebar.value) return;
-  workspace.appearance.sidebarWidth = Math.min(520, Math.max(SIDEBAR_MIN_WIDTH, event.clientX));
-}
-
-function stopSidebarResize() {
-  resizingSidebar.value = false;
-  document.body.classList.remove("resizing-sidebar");
-  window.removeEventListener("pointermove", resizeSidebar);
-  window.removeEventListener("pointerup", stopSidebarResize);
-}
-
-function startSidebarResize(event) {
-  event.preventDefault();
-  resizingSidebar.value = true;
-  document.body.classList.add("resizing-sidebar");
-  window.addEventListener("pointermove", resizeSidebar);
-  window.addEventListener("pointerup", stopSidebarResize);
-}
-
-function resizeRequestPanels(event) {
-  if (!resizingRequest.value) return;
-  const top = document.querySelector(".request-workbench")?.getBoundingClientRect().top || 48;
-  const available = window.innerHeight - top;
-  workspace.appearance.requestEditorHeight = Math.min(available - 190, Math.max(240, event.clientY - top));
-}
-
-function stopRequestResize() {
-  resizingRequest.value = false;
-  document.body.classList.remove("resizing-row");
-  window.removeEventListener("pointermove", resizeRequestPanels);
-  window.removeEventListener("pointerup", stopRequestResize);
-}
-
-function startRequestResize(event) {
-  event.preventDefault();
-  resizingRequest.value = true;
-  document.body.classList.add("resizing-row");
-  window.addEventListener("pointermove", resizeRequestPanels);
-  window.addEventListener("pointerup", stopRequestResize);
 }
 
 function resizeConsolePanel(event) {
@@ -3578,7 +3526,6 @@ async function sendSandboxRequest(nestedRequest, variables = activeEnvironmentVa
   appendConsole({ phase: "request", level: "info", args: [`${nestedRequest.method} ${nestedRequest.url}`] });
   const source = { ...nestedRequest, params: [], cookieMode: nestedRequest.cookieMode || "inherit" };
   const input = applyCookiePolicy(prepareInput(source, variablesMapFrom(variables)), source, group, environmentId);
-  input.proxy = cloneData(workspace.proxy);
   const result = await executeHttp(input);
   appendConsole({ phase: "response", level: result.status >= 400 ? "error" : "info", args: [`HTTP ${result.status} ${result.statusText}`, `${result.durationMs} ms`] });
   return {
@@ -4282,7 +4229,7 @@ function handleKeydown(event) {
     return;
   }
   const modifierKey = event.ctrlKey || event.metaKey;
-  const requestTabShortcutBlocked = confirmDialog.open || settingsOpen.value || batchOpen.value || curlImportOpen.value;
+  const requestTabShortcutBlocked = debugProxyWorkspace.value || confirmDialog.open || settingsOpen.value || batchOpen.value || curlImportOpen.value;
   if (modifierKey && !event.altKey && !requestTabShortcutBlocked && event.key === "Tab") {
     event.preventDefault();
     stepRequestTabSwitcher(event.shiftKey ? -1 : 1, event.ctrlKey ? "Control" : "Meta");
@@ -4344,7 +4291,7 @@ function handleKeydown(event) {
     switchRequestTabByIndex(Number(event.key) - 1);
     return;
   }
-  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+  if (!debugProxyWorkspace.value && (event.ctrlKey || event.metaKey) && event.key === "Enter") {
     event.preventDefault();
     sendRequest();
   }
@@ -4362,6 +4309,14 @@ function handleRequestTabSwitcherKeyup(event) {
 
 function reloadWorkspace() {
   window.location.reload();
+}
+
+function setDebugProxyWorkspace(open) {
+  debugProxyWorkspace.value = open;
+  if (open) debugProxyMounted.value = true;
+  closeSidebarMenu();
+  requestTabMenuOpen.value = false;
+  responseFullscreen.value = false;
 }
 
 onMounted(async () => {
@@ -4528,8 +4483,6 @@ onBeforeUnmount(() => {
   window.removeEventListener("blur", cancelRequestTabSwitcher);
   window.removeEventListener("focus", handleUpdateFocus);
   document.removeEventListener("visibilitychange", handleUpdateFocus);
-  stopSidebarResize();
-  stopRequestResize();
   stopConsoleResize();
   stopSettingsResize();
   stopTemplateListResize();
@@ -4548,7 +4501,7 @@ onBeforeUnmount(() => {
   <div v-if="!ready" class="app-startup-state">
     <template v-if="startupError">
       <p role="alert">工作区加载失败。{{ startupError }}</p>
-      <button type="button" class="dialog-button" @click="reloadWorkspace">重新加载</button>
+      <button type="button" class="primary-button" @click="reloadWorkspace"><RefreshCw :size="14" />重新加载</button>
     </template>
     <template v-else>
       <div class="startup-brand"><span class="startup-mark" aria-hidden="true">R</span>Reqly</div>
@@ -4591,20 +4544,24 @@ onBeforeUnmount(() => {
           {{ saveState === "saved" ? "已保存" : saveState === "saving" ? "保存中" : saveState === "error" ? "保存失败" : "未保存" }}
         </span>
         <button class="icon-button console-toggle" title="全局 Console" @click="toggleConsole"><Terminal :size="18" /><span v-if="consoleUnread">{{ consoleUnread }}</span></button>
-        <button class="icon-button" title="管理 Pre Script 模板" @click="openPreScriptTemplateManager"><Code2 :size="18" /></button>
+        <button class="icon-button" title="管理 Pre Script 模板" @click="setDebugProxyWorkspace(false); openPreScriptTemplateManager()"><Code2 :size="18" /></button>
+        <button v-if="isTauri()" type="button" class="icon-button debug-proxy-toggle" :title="debugProxyWorkspace ? '返回接口' : '抓包代理'" :aria-label="debugProxyWorkspace ? '返回接口' : '抓包代理'" :aria-pressed="debugProxyWorkspace" @click="setDebugProxyWorkspace(!debugProxyWorkspace)"><Network :size="18" aria-hidden="true" /></button>
         <button class="icon-button" title="代理与环境变量" @click="openSettings"><Settings2 :size="18" /></button>
       </div>
     </header>
     <div v-if="updateNoticeVisible" class="app-update-notice" role="status">
       <RefreshCw :size="16" />
       <span>发现 Reqly v{{ updaterState.version }}</span>
-      <button class="app-update-action" @click="openUpdateSettings">查看更新</button>
+      <button class="primary-button" @click="openUpdateSettings"><Download :size="14" />查看更新</button>
       <button class="app-update-dismiss" title="暂时忽略" @click="dismissedUpdateVersion = updaterState.version"><X :size="15" /></button>
     </div>
     <div v-if="noticeMessage" class="app-notice" :class="{ 'with-update': updateNoticeVisible }"><AlertTriangle :size="16" /><span>{{ noticeMessage }}</span></div>
 
-    <div class="workspace-layout" :inert="backupBusy" :style="{ '--sidebar-width': `${workspace.appearance.sidebarWidth || 252}px` }">
-      <aside class="sidebar" :class="{ 'sidebar-compact': sidebarCompact, 'sidebar-hide-counts': sidebarHideCounts }">
+    <main v-if="debugProxyMounted" v-show="debugProxyWorkspace" class="debug-proxy-workspace" aria-label="抓包代理" :inert="backupBusy">
+      <DebugProxy v-model:sidebar-width="workspace.appearance.sidebarWidth" v-model:traffic-width="workspace.appearance.trafficWidth" v-model:editor-height="workspace.appearance.requestEditorHeight" :desktop="isTauri()" :visible="debugProxyWorkspace" :theme="workspace.appearance.mode" @create-request-from-url="setDebugProxyWorkspace(false); createTemporaryRequestFromUrl($event)" @open-url="openResponseUrl" />
+    </main>
+    <div v-show="!debugProxyWorkspace" class="workspace-layout workspace-split" :inert="backupBusy" :style="{ '--sidebar-width': `${workspace.appearance.sidebarWidth || 252}px` }">
+      <aside id="request-sidebar" class="sidebar" :class="{ 'sidebar-compact': sidebarCompact, 'sidebar-hide-counts': sidebarHideCounts }">
         <button v-if="sidebarActionMenuKey" class="sidebar-action-menu-backdrop" aria-label="关闭操作菜单" @click="closeSidebarMenu"></button>
         <div class="sidebar-heading">
           <div class="sidebar-heading-title"><span class="eyebrow">WORKSPACE</span><strong>接口集合</strong></div>
@@ -4671,7 +4628,7 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="collection.expanded" class="request-list">
               <div v-if="loadingRequestGroups.has(collection.id)" class="empty-group">正在加载接口…</div>
-              <button v-else-if="isTauri() && !searchText.trim() && !collection.requestsLoaded && collection.requestCount > 0" class="empty-group loadable" @click="loadGroupRequests(collection)">接口未加载，点击加载</button>
+              <button v-else-if="isTauri() && !searchText.trim() && !collection.requestsLoaded && collection.requestCount > 0" class="empty-group loadable" @click="loadGroupRequests(collection)"><RefreshCw :size="13" />接口未加载，点击加载</button>
               <RequestHistoryRow
                 v-for="request in sortedRequests(collection)"
                 :key="request.id"
@@ -4745,7 +4702,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div v-if="group.expanded" class="subrequest-list">
                   <div v-if="loadingRequestGroups.has(group.id)" class="empty-group">正在加载接口…</div>
-                  <button v-else-if="isTauri() && !searchText.trim() && !group.requestsLoaded && group.requestCount > 0" class="empty-group loadable" @click="loadGroupRequests(group)">接口未加载，点击加载</button>
+              <button v-else-if="isTauri() && !searchText.trim() && !group.requestsLoaded && group.requestCount > 0" class="empty-group loadable" @click="loadGroupRequests(group)"><RefreshCw :size="13" />接口未加载，点击加载</button>
                   <RequestHistoryRow
                     v-for="request in sortedRequests(group)"
                     :key="request.id"
@@ -4794,7 +4751,7 @@ onBeforeUnmount(() => {
         </div>
       </aside>
 
-      <div class="sidebar-resizer" title="拖动调整集合栏宽度，双击恢复" @pointerdown="startSidebarResize" @dblclick="workspace.appearance.sidebarWidth = 252"></div>
+      <SidebarResizer v-model="workspace.appearance.sidebarWidth" controls="request-sidebar" label="调整集合栏宽度" />
 
       <main v-if="scriptTemplateManagerOpen" class="collection-script-workbench">
         <header class="collection-script-header">
@@ -4821,7 +4778,7 @@ onBeforeUnmount(() => {
             <div class="profile-meta-bar">
               <label><span>模板名称</span><input v-model="selectedPreScriptProfile.name" class="profile-name-input" /></label>
               <span class="profile-usage" :title="selectedPreScriptProfileGroups.join('\n')">{{ selectedPreScriptProfileGroups.length }} 个分组正在引用</span>
-              <button class="icon-button danger" title="删除模板" @click="removePreScriptProfile(selectedPreScriptProfile)"><Trash2 :size="15" /></button>
+              <button class="dialog-button danger-outline" @click="removePreScriptProfile(selectedPreScriptProfile)"><Trash2 :size="14" />删除模板</button>
             </div>
             <div class="editor-caption"><Code2 :size="15" /><span>Pre-request JavaScript</span><span class="hint">模板修改会同步到所有引用分组</span></div>
             <ScriptEditor
@@ -4860,7 +4817,7 @@ onBeforeUnmount(() => {
                 <option value="disabled">禁用 Cookie</option>
               </select>
             </label>
-            <button class="dialog-button" :disabled="scriptCollection.cookiePolicy === 'disabled'" @click="clearCollectionCookies(scriptCollection)">清空当前 Cookie</button>
+            <button class="dialog-button danger-outline" :disabled="scriptCollection.cookiePolicy === 'disabled'" @click="clearCollectionCookies(scriptCollection)"><Trash2 :size="14" />清空当前 Cookie</button>
             <button class="dialog-button profile-create-button" @click="openPreScriptTemplateManager"><Code2 :size="14" />管理模板</button>
           </div>
           <div class="replacement-heading">
@@ -4888,7 +4845,7 @@ onBeforeUnmount(() => {
                     :class="`theme-${workspace.appearance.mode}`"
                     :style="{ top: `${placeholderVariableMenuPosition.top}px`, left: `${placeholderVariableMenuPosition.left}px`, width: `${placeholderVariableMenuPosition.width}px` }"
                   >
-                    <button v-for="variable in placeholderVariableOptions(scriptCollection, name)" :key="variable" @mousedown.prevent="selectPlaceholderVariable(scriptCollection, name, variable)">{{ variable }}</button>
+                    <button v-for="variable in placeholderVariableOptions(scriptCollection, name)" :key="variable" @mousedown.prevent="selectPlaceholderVariable(scriptCollection, name, variable)"><Code2 :size="13" />{{ variable }}</button>
                     <span v-if="!placeholderVariableOptions(scriptCollection, name).length">没有匹配的环境变量</span>
                   </div>
                 </Teleport>
@@ -4901,8 +4858,7 @@ onBeforeUnmount(() => {
         </div>
       </main>
 
-      <main v-else-if="editorRequest" class="request-workbench" :style="{ '--request-editor-height': `${workspace.appearance.requestEditorHeight || 430}px` }">
-        <section class="request-editor">
+      <RequestWorkbench v-else-if="editorRequest" v-model:height="workspace.appearance.requestEditorHeight" v-model:tab="editorResponseTab" v-model:fullscreen="responseFullscreen" :response="editorResponse" :error-message="selectedHistory ? historyError : errorMessage" :public-ip="publicIpState" :theme="workspace.appearance.mode" @load-public-ip="loadPublicIp" @create-request-from-url="createTemporaryRequestFromUrl" @open-url="openResponseUrl">
           <div class="request-document-tabbar">
             <nav ref="requestTabsElement" class="request-document-tabs" role="tablist" aria-label="当前显示的接口">
               <div
@@ -4947,8 +4903,8 @@ onBeforeUnmount(() => {
                   <div v-if="!filteredOpenRequestTabs.length" class="request-tab-menu-empty">没有匹配的接口</div>
                 </div>
                 <footer>
-                  <button :disabled="openRequestTabs.length < 2" @click="closeOtherRequestTabs()">关闭其他</button>
-                  <button class="danger" @click="closeAllRequestTabs">关闭全部</button>
+                  <button class="dialog-button danger-outline" :disabled="openRequestTabs.length < 2" @click="closeOtherRequestTabs()"><X :size="14" />关闭其他</button>
+                  <button class="dialog-button danger-outline" @click="closeAllRequestTabs"><ListX :size="14" />关闭全部</button>
                 </footer>
               </div>
             </div>
@@ -4966,26 +4922,22 @@ onBeforeUnmount(() => {
             </label>
           </div>
 
-          <div class="url-bar">
-            <select v-model="editorRequest.method" class="method-select" :class="methodClass(editorRequest.method)">
-              <option v-for="method in ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']" :key="method" :class="methodClass(method)">{{ method }}</option>
-            </select>
-            <input v-model="editorRequest.url" class="url-input" placeholder="https://api.example.com/users" @input="syncParamsFromUrl(editorRequest)" @keydown.enter="sendRequest" />
-            <button class="send-button" :disabled="sending" @click="sendRequest">
-              <span v-if="sending" class="spinner"></span><Send v-else :size="17" />{{ sending ? "发送中" : "发送" }}
-            </button>
-            <button class="batch-button" :disabled="sending" title="使用数据列表批量运行" @click="openBatchRunner"><span class="batch-flight-icon"><Send :size="14" /><Send :size="14" /></span></button>
-          </div>
-
-          <nav class="tabs" aria-label="请求配置">
-            <button v-for="tab in requestConfigTabs" :key="tab.id" :class="{ active: displayedRequestTab === tab.id }" @click="selectRequestTab(tab.id)">
-              {{ tab.label }}
-              <span v-if="tab.id === 'params'" class="tab-count">{{ editorRequest.params.filter((item) => item.enabled && item.key).length }}</span>
-              <span v-if="tab.id === 'headers'" class="tab-count">{{ editorRequest.headers.filter((item) => item.enabled && item.key).length }}</span>
-            </button>
-          </nav>
-
-          <div class="request-panel">
+          <RequestPane
+            v-model:method="editorRequest.method"
+            :url="editorRequest.url"
+            :params="editorRequest.params"
+            :headers="editorRequest.headers"
+            :tab="displayedRequestTab"
+            @update:url="editorRequest.url = $event; syncParamsFromUrl(editorRequest)"
+            @update:tab="selectRequestTab"
+            @send="sendRequest"
+          >
+            <template #actions>
+              <button class="send-button" :disabled="sending" @click="sendRequest">
+                <span v-if="sending" class="spinner"></span><Send v-else :size="17" />{{ sending ? "发送中" : "发送" }}
+              </button>
+              <button class="batch-button" :disabled="sending" title="使用数据列表批量运行" @click="openBatchRunner"><span class="batch-flight-icon"><Send :size="14" /><Send :size="14" /></span></button>
+            </template>
             <div v-if="displayedRequestTab === 'headers'" class="request-cookie-policy">
               <label>
                 <span>Cookie</span>
@@ -4997,9 +4949,8 @@ onBeforeUnmount(() => {
               </label>
               <span>{{ cookieModeDescription(editorRequest, editorRequestGroup) }}</span>
             </div>
-            <div v-if="displayedRequestTab === 'params' || displayedRequestTab === 'headers'" class="kv-editor">
-              <div class="kv-head"><span></span><span>KEY</span><span>VALUE</span><span></span></div>
-              <div v-for="(item, index) in displayedRequestTab === 'params' ? editorRequest.params : editorRequest.headers" :key="item.id" class="kv-row">
+            <RequestFields v-if="displayedRequestTab === 'params' || displayedRequestTab === 'headers'" :rows="displayedRequestTab === 'params' ? editorRequest.params : editorRequest.headers">
+              <template #default="{ item, index }">
                 <input v-model="item.enabled" type="checkbox" aria-label="启用" @change="displayedRequestTab === 'params' && syncUrlFromParams(editorRequest)" />
                 <input
                   v-model="item.key"
@@ -5019,7 +4970,7 @@ onBeforeUnmount(() => {
                     :class="`theme-${workspace.appearance.mode}`"
                     :style="{ top: `${headerSuggestionMenuPosition.top}px`, left: `${headerSuggestionMenuPosition.left}px`, width: `${headerSuggestionMenuPosition.width}px` }"
                   >
-                    <button v-for="header in headerSuggestions(item.key)" :key="header" @mousedown.prevent="selectHeaderSuggestion(item, header)">{{ header }}</button>
+                    <button v-for="header in headerSuggestions(item.key)" :key="header" @mousedown.prevent="selectHeaderSuggestion(item, header)"><List :size="13" />{{ header }}</button>
                     <span v-if="!headerSuggestions(item.key).length">没有匹配的请求头</span>
                   </div>
                 </Teleport>
@@ -5053,85 +5004,72 @@ onBeforeUnmount(() => {
                       :class="`theme-${workspace.appearance.mode}`"
                       :style="{ top: `${headerValueSuggestionMenuPosition.top}px`, left: `${headerValueSuggestionMenuPosition.left}px`, width: `${headerValueSuggestionMenuPosition.width}px` }"
                     >
-                      <button v-for="value in headerValueSuggestions(item)" :key="value" @mousedown.prevent="selectHeaderValueSuggestion(item, value)">{{ value }}</button>
+                      <button v-for="value in headerValueSuggestions(item)" :key="value" @mousedown.prevent="selectHeaderValueSuggestion(item, value)"><List :size="13" />{{ value }}</button>
                       <span v-if="!headerValueSuggestions(item).length">没有匹配的请求头值</span>
                     </div>
                   </Teleport>
                 </div>
                 <button class="row-action" title="删除" @click="removeRow(displayedRequestTab === 'params' ? editorRequest.params : editorRequest.headers, index); displayedRequestTab === 'params' && syncUrlFromParams(editorRequest)"><X :size="14" /></button>
-              </div>
-              <button class="add-row" @click="addRow(displayedRequestTab === 'params' ? editorRequest.params : editorRequest.headers)"><Plus :size="14" />添加一行</button>
-            </div>
+              </template>
+              <template #footer>
+                <button class="add-row" @click="addRow(displayedRequestTab === 'params' ? editorRequest.params : editorRequest.headers)"><Plus :size="14" />添加一行</button>
+              </template>
+            </RequestFields>
 
-            <div v-else-if="displayedRequestTab === 'body'" class="body-editor">
-              <div class="body-toolbar">
-                <div class="segmented body-type-segmented">
-                  <button v-for="type in [{id:'none',label:'None',title:'No Body'}, {id:'json',label:'JSON',title:'application/json'}, {id:'form',label:'URL Encoded',title:'application/x-www-form-urlencoded'}, {id:'formdata',label:'Form Data',title:'multipart/form-data'}, {id:'text',label:'Text',title:'text/plain'}, {id:'binary',label:'Binary',title:'Binary file'}]" :key="type.id" :class="{ active: editorRequest.bodyType === type.id }" :title="type.title" @click="selectBodyType(editorRequest, type.id)">{{ type.label }}</button>
-                </div>
+            <RequestBodyEditor v-else-if="displayedRequestTab === 'body'" :key="`${editorRequest.id}-${workspace.activeEnvironmentId}`"
+              v-model="activeRequestBody" :type="editorRequest.bodyType" :theme="workspace.appearance.mode"
+              @select-type="selectBodyType(editorRequest, $event)" @update:model-value="bodyFormatError = ''">
+              <template #actions>
                 <div v-if="!selectedHistory && !activeEnvironmentIsDefault && !['none', 'form', 'formdata'].includes(editorRequest.bodyType)" class="body-environment-state" :class="{ overridden: hasBodyEnvironmentValue(editorRequest) }">
                   <span>{{ hasBodyEnvironmentValue(editorRequest) ? `${activeEnvironment.name} 覆盖` : `继承 Default` }}</span>
                 </div>
                 <div v-if="editorRequest.bodyType === 'form' || editorRequest.bodyType === 'formdata'" class="form-toolbar-actions">
-                  <button class="format-button" title="导入表单数据" @click="formImportOpen = !formImportOpen; formImportError = ''"><ClipboardPaste :size="14" />导入</button>
-                  <button class="format-button danger-button" title="清空全部表单参数" @click="clearFormData"><Trash2 :size="14" />清空参数</button>
+                  <button class="dialog-button" title="导入表单数据" @click="formImportOpen = !formImportOpen; formImportError = ''"><ClipboardPaste :size="14" />导入</button>
+                  <button class="dialog-button danger-outline" title="清空全部表单参数" @click="clearFormData"><Trash2 :size="14" />清空参数</button>
                 </div>
-              </div>
-              <div v-if="formImportOpen && (editorRequest.bodyType === 'form' || editorRequest.bodyType === 'formdata')" class="form-importer">
-                <div class="form-import-heading"><span>批量导入参数</span><button class="icon-button small" title="关闭导入框" @click="formImportOpen = false; formImportError = ''"><X :size="15" /></button></div>
+              </template>
+              <template #before><div v-if="formImportOpen && (editorRequest.bodyType === 'form' || editorRequest.bodyType === 'formdata')" class="form-importer">
+                <div class="form-import-heading">
+                  <span>批量导入参数</span>
+                  <button type="button" class="dialog-button danger-outline" title="关闭导入框" @click="formImportOpen = false; formImportError = ''">
+                    <X :size="15" aria-hidden="true" />关闭
+                  </button>
+                </div>
                 <textarea v-model="formImportText" spellcheck="false" placeholder="粘贴 a=1&b=2、逐行 key=value，或 JSON 对象"></textarea>
                 <div class="form-import-options">
                   <div class="segmented compact-segmented">
-                    <button v-for="option in [{id:'auto',label:'自动识别'}, {id:'encoded',label:'URL 解码'}, {id:'raw',label:'保留原文'}]" :key="option.id" :class="{ active: formImportMode === option.id }" @click="formImportMode = option.id">{{ option.label }}</button>
+                    <button v-for="option in [{id:'auto',label:'自动识别',icon:Sparkles}, {id:'encoded',label:'URL 解码',icon:Code2}, {id:'raw',label:'保留原文',icon:List}]" :key="option.id" :class="{ active: formImportMode === option.id }" @click="formImportMode = option.id"><component :is="option.icon" :size="13" />{{ option.label }}</button>
                   </div>
                   <div class="segmented compact-segmented">
-                    <button :class="{ active: formImportStrategy === 'replace' }" @click="formImportStrategy = 'replace'">替换</button>
-                    <button :class="{ active: formImportStrategy === 'append' }" @click="formImportStrategy = 'append'">追加</button>
+                    <button :class="{ active: formImportStrategy === 'replace' }" @click="formImportStrategy = 'replace'"><RefreshCw :size="13" />替换</button>
+                    <button :class="{ active: formImportStrategy === 'append' }" @click="formImportStrategy = 'append'"><Plus :size="13" />追加</button>
                   </div>
-                  <button class="primary-button import-confirm" :disabled="!formImportText.trim()" @click="importFormData">生成表格</button>
+                  <button class="primary-button import-confirm" :disabled="!formImportText.trim()" @click="importFormData"><Table2 :size="14" />生成表格</button>
                 </div>
                 <div v-if="formImportError" class="body-format-error">导入失败：{{ formImportError }}</div>
-              </div>
-              <div v-if="editorRequest.bodyType === 'form' || editorRequest.bodyType === 'formdata'" class="kv-editor form-editor">
-                <div class="kv-head" :class="{ 'formdata-layout': editorRequest.bodyType === 'formdata' }"><span></span><span v-if="editorRequest.bodyType === 'formdata'">TYPE</span><span>KEY</span><span>VALUE</span><span></span></div>
-                <div v-for="(item, index) in editorRequest.bodyType === 'form' ? editorRequest.formBody : editorRequest.formData" :key="item.id" class="kv-row" :class="{ 'formdata-layout': editorRequest.bodyType === 'formdata' }">
-                  <input v-model="item.enabled" type="checkbox" aria-label="启用" />
-                  <select v-if="editorRequest.bodyType === 'formdata'" :value="item.type || 'text'" class="formdata-type" aria-label="字段类型" @change="item.type = $event.currentTarget.value"><option value="text">Text</option><option value="file">File</option></select>
-                  <input v-model="item.key" :data-row-key="item.id" placeholder="字段名" />
-                  <div class="kv-value-editor" :class="{ json: usesJsonEditor(item), 'environment-overridden': hasEnvironmentValue(item), 'environment-inherited': !selectedHistory && !activeEnvironmentIsDefault && !hasEnvironmentValue(item) }">
-                    <div v-if="editorRequest.bodyType === 'formdata' && item.type === 'file'" class="file-value-editor">
+              </div></template>
+              <template #form>
+                <RequestFormFields :rows="editorRequest.bodyType === 'form' ? editorRequest.formBody : editorRequest.formData"
+                  :multipart="editorRequest.bodyType === 'formdata'" :theme="workspace.appearance.mode"
+                  :row-value="requestValue" :json-row="usesJsonEditor"
+                  :value-class="item => ({ 'environment-overridden': hasEnvironmentValue(item), 'environment-inherited': !selectedHistory && !activeEnvironmentIsDefault && !hasEnvironmentValue(item) })"
+                  @edit-value="setRequestValue" @edit-json="updateJsonValue"
+                  @remove="removeRow(editorRequest.bodyType === 'form' ? editorRequest.formBody : editorRequest.formData, $event)"
+                  @add="editorRequest.bodyType === 'form' ? addRow(editorRequest.formBody) : addFormDataRow(editorRequest)">
+                  <template #file="{ item }">
+                    <div class="file-value-editor">
                       <button class="file-select-action" title="选择文件" @click="selectFormDataFile(item)"><FileUp :size="14" /><span>选择文件</span></button><span class="file-selected-name" :title="requestValue(item)">{{ selectedFileName(requestValue(item)) }}</span>
                     </div>
-                    <div v-else-if="usesJsonEditor(item)" class="kv-json-editor">
-                      <ScriptEditor
-                        :key="`form-json-${item.id}-${workspace.activeEnvironmentId}-${workspace.appearance.mode}`"
-                        :model-value="requestValue(item)"
-                        language="json"
-                        :theme="workspace.appearance.mode"
-                        @update:model-value="updateJsonValue(item, $event)"
-                      />
-                    </div>
-                    <textarea v-else :value="requestValue(item)" rows="1" placeholder="字段值" @input="setRequestValue(item, $event.currentTarget.value)"></textarea>
-                  </div>
-                  <button class="row-action" title="删除" @click="removeRow(editorRequest.bodyType === 'form' ? editorRequest.formBody : editorRequest.formData, index)"><X :size="14" /></button>
-                </div>
-                <button class="add-row" @click="editorRequest.bodyType === 'form' ? addRow(editorRequest.formBody) : addFormDataRow(editorRequest)"><Plus :size="14" />添加字段</button>
-              </div>
-              <div v-else-if="editorRequest.bodyType === 'binary'" class="binary-file-editor">
+                  </template>
+                </RequestFormFields>
+              </template>
+              <template #binary><div class="binary-file-editor">
                 <button class="binary-file-icon" title="选择文件" @click="selectBinaryFile(editorRequest)"><FileUp :size="28" /></button>
                 <div><strong>{{ selectedFileName(activeRequestBody) }}</strong><span :title="activeRequestBody">{{ activeRequestBody || '选择一个本地文件作为请求体' }}</span></div>
                 <button class="format-button" title="选择文件" @click="selectBinaryFile(editorRequest)"><FileUp :size="14" />选择文件</button>
-              </div>
-              <ScriptEditor
-                v-else-if="editorRequest.bodyType === 'json'"
-                :key="`body-json-${editorRequest.id}-${workspace.activeEnvironmentId}-${workspace.appearance.mode}`"
-                v-model="activeRequestBody"
-                language="json"
-                :theme="workspace.appearance.mode"
-              />
-              <textarea v-else-if="editorRequest.bodyType !== 'none'" v-model="activeRequestBody" spellcheck="false" placeholder="请求体" @input="bodyFormatError = ''"></textarea>
-              <div v-else class="empty-editor"><FileJson :size="26" /><span>此请求不发送 Body</span></div>
-              <div v-if="bodyFormatError" class="body-format-error">JSON 格式错误：{{ bodyFormatError }}</div>
-            </div>
+              </div></template>
+              <template #feedback><div v-if="bodyFormatError" class="body-format-error">JSON 格式错误：{{ bodyFormatError }}</div></template>
+            </RequestBodyEditor>
 
             <div v-else-if="displayedRequestTab === 'post'" class="request-script-editor">
               <div class="editor-caption"><Code2 :size="15" /><span>Post-response JavaScript</span><span class="hint">收到当前请求响应后运行</span></div>
@@ -5142,13 +5080,8 @@ onBeforeUnmount(() => {
                 :variables="activeEnvironmentVariables"
               />
             </div>
-          </div>
-        </section>
-
-        <div class="request-resizer" title="拖动调整请求与响应区域高度" @pointerdown="startRequestResize" @dblclick="workspace.appearance.requestEditorHeight = 430"></div>
-
-        <ResponseViewer v-model:tab="editorResponseTab" v-model:fullscreen="responseFullscreen" :response="editorResponse" :error-message="selectedHistory ? historyError : errorMessage" :public-ip="publicIpState" :theme="workspace.appearance.mode" @load-public-ip="loadPublicIp" @create-request-from-url="createTemporaryRequestFromUrl" @open-url="openResponseUrl" />
-      </main>
+          </RequestPane>
+      </RequestWorkbench>
 
       <main v-else class="no-selection">
         <div class="empty-logo">R</div>
@@ -5183,7 +5116,7 @@ onBeforeUnmount(() => {
       <form class="curl-import-dialog" @submit.prevent="importCurlCommand">
         <header>
           <div><span class="curl-import-icon"><ClipboardPaste :size="17" /></span><h2>导入 cURL</h2></div>
-          <button type="button" class="icon-button small" title="关闭" :disabled="curlImporting" @click="closeCurlImport"><X :size="17" /></button>
+          <button type="button" class="dialog-button danger-outline" :disabled="curlImporting" @click="closeCurlImport"><X :size="14" />关闭</button>
         </header>
         <div class="curl-import-body">
           <span class="curl-import-field-label">目标分组</span>
@@ -5232,7 +5165,7 @@ onBeforeUnmount(() => {
         </div>
         <footer>
           <span class="curl-import-target">导入到 <strong>{{ curlImportTargetName }}</strong></span>
-          <button type="button" class="dialog-button" :disabled="curlImporting" @click="closeCurlImport">取消</button>
+          <button type="button" class="dialog-button" :disabled="curlImporting" @click="closeCurlImport"><X :size="14" />取消</button>
           <button type="submit" class="primary-button" :disabled="curlImporting || !curlImportText.trim()">
             <span v-if="curlImporting" class="spinner"></span>
             <ClipboardPaste v-else :size="14" />
@@ -5272,7 +5205,7 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
-            <button class="icon-button" title="关闭" :disabled="batchRunning" @click="batchEnvironmentMenuOpen = false; batchOpen = false"><X :size="19" /></button>
+            <button class="dialog-button danger-outline" :disabled="batchRunning" @click="batchEnvironmentMenuOpen = false; batchOpen = false"><X :size="14" />关闭</button>
           </div>
         </header>
         <div class="batch-content">
@@ -5337,7 +5270,7 @@ onBeforeUnmount(() => {
         </div>
         <footer>
           <span v-if="batchStopping" class="batch-stop-hint">当前请求完成后停止</span>
-          <button v-if="batchRunning" class="dialog-button danger-confirm" :disabled="batchStopping" @click="stopBatchRun">{{ batchStopping ? '正在停止' : '停止' }}</button>
+          <button v-if="batchRunning" class="dialog-button danger-outline" :disabled="batchStopping" @click="stopBatchRun"><Square :size="14" />{{ batchStopping ? '正在停止' : '停止' }}</button>
           <button class="primary-button" :disabled="batchRunning || !editorRequest.batchData.trim()" @click="runBatch"><Send :size="16" />{{ editorBatchResults.length ? '重新运行' : '开始运行' }}</button>
         </footer>
       </section>
@@ -5346,7 +5279,7 @@ onBeforeUnmount(() => {
     <div v-if="settingsOpen" class="modal-backdrop" @click="closeSettingsFromBackdrop">
       <div class="settings-resizer" title="拖动调整设置面板宽度" @pointerdown="startSettingsResize"></div>
       <section class="settings-panel" :style="{ width: `${workspace.appearance.settingsWidth || 520}px` }">
-        <header><div><span class="eyebrow">WORKSPACE</span><h2>设置</h2></div><button class="icon-button" title="关闭" :disabled="backupBusy" @click="settingsOpen = false"><X :size="19" /></button></header>
+        <header><div><span class="eyebrow">WORKSPACE</span><h2>设置</h2></div><button class="dialog-button danger-outline" :disabled="backupBusy" @click="settingsOpen = false"><X :size="14" />关闭</button></header>
         <div class="settings-content">
           <div class="setting-section" :inert="backupBusy" :class="{ collapsed: collapsedSettings.theme }">
             <div class="setting-title"><button class="setting-title-toggle" @click="collapsedSettings.theme = !collapsedSettings.theme"><ChevronRight v-if="collapsedSettings.theme" :size="16" /><ChevronDown v-else :size="16" /><div><h3>主题模式</h3><p>默认使用柔和浅色主题</p></div></button></div>
@@ -5376,7 +5309,7 @@ onBeforeUnmount(() => {
           <div class="setting-section" :inert="backupBusy" :class="{ collapsed: collapsedSettings.mcp }">
             <div class="setting-title">
               <button class="setting-title-toggle" @click="collapsedSettings.mcp = !collapsedSettings.mcp"><ChevronRight v-if="collapsedSettings.mcp" :size="16" /><ChevronDown v-else :size="16" /><div><h3>MCP 服务</h3><p>允许本机 AI 客户端管理分组、创建并调用接口</p></div></button>
-              <label class="switch" @click.stop><input v-model="workspace.mcp.enabled" type="checkbox" :disabled="mcpRuntime.applying" @change="applyMcpConfig" /><span></span></label>
+              <AppSwitch v-model="workspace.mcp.enabled" label="启用 MCP 服务" hide-label :disabled="mcpRuntime.applying" @update:model-value="applyMcpConfig" />
             </div>
             <template v-if="!collapsedSettings.mcp">
             <label class="field mcp-port-field"><span>监听端口</span><input v-model.number="workspace.mcp.port" type="number" min="1024" max="65535" step="1" :disabled="mcpRuntime.applying" @change="workspace.mcp.enabled && applyMcpConfig()" /></label>
@@ -5384,14 +5317,9 @@ onBeforeUnmount(() => {
               <span class="setting-status-dot"></span>
               <strong>{{ mcpRuntime.applying ? '正在应用' : mcpRuntime.running ? '运行中' : '已关闭' }}</strong>
               <code>http://0.0.0.0:{{ workspace.mcp.port }}/mcp</code>
-              <button class="setting-row-action" :disabled="!workspace.mcp.enabled" :title="mcpAddressesOpen ? '收起地址' : '查看所有地址'" @click="toggleMcpAddresses"><Network :size="14" /><span>{{ mcpAddressesOpen ? '收起' : '地址' }}</span></button>
+              <ListenerAddressToggle :expanded="mcpAddressesOpen" :disabled="!workspace.mcp.enabled" @click="toggleMcpAddresses" />
             </div>
-            <div v-if="mcpAddressesOpen" class="mcp-address-list">
-              <div v-for="address in mcpAddresses" :key="address" class="mcp-address-row">
-                <code>{{ address }}</code>
-                <button :title="copiedMcpAddress === address ? '已复制' : '复制地址'" @click="copyMcpAddress(address)"><Check v-if="copiedMcpAddress === address" :size="14" /><Copy v-else :size="14" /></button>
-              </div>
-            </div>
+            <ListenerAddressList v-if="mcpAddressesOpen" :addresses="mcpAddresses" @error="mcpRuntime.error = formatError($event)" />
             <div class="mcp-tools">
               <div class="mcp-tools-heading"><strong>支持的方法</strong><span>{{ mcpTools.length }}</span></div>
               <div class="mcp-tool-list">
@@ -5402,7 +5330,7 @@ onBeforeUnmount(() => {
             </template>
           </div>
           <div class="setting-section" :inert="backupBusy" :class="{ collapsed: collapsedSettings.proxy }">
-            <div class="setting-title"><button class="setting-title-toggle" @click="collapsedSettings.proxy = !collapsedSettings.proxy"><ChevronRight v-if="collapsedSettings.proxy" :size="16" /><ChevronDown v-else :size="16" /><div><h3>网络代理</h3><p>HTTP 与 HTTPS 请求均通过此代理发送</p></div></button><label class="switch" @click.stop><input v-model="workspace.proxy.enabled" type="checkbox" /><span></span></label></div>
+            <div class="setting-title"><button class="setting-title-toggle" @click="collapsedSettings.proxy = !collapsedSettings.proxy"><ChevronRight v-if="collapsedSettings.proxy" :size="16" /><ChevronDown v-else :size="16" /><div><h3>网络代理</h3><p>HTTP 与 HTTPS 请求均通过此代理发送</p></div></button><AppSwitch v-model="workspace.proxy.enabled" label="启用网络代理" hide-label /></div>
             <template v-if="!collapsedSettings.proxy">
             <label class="field"><span>代理地址</span><input v-model="workspace.proxy.url" :disabled="!workspace.proxy.enabled" placeholder="http://127.0.0.1:7890" /></label>
             <div class="field-grid">
@@ -5423,8 +5351,8 @@ onBeforeUnmount(() => {
                   <input v-model="settingsEnvironment.color" type="color" aria-label="下拉菜单背景颜色" :disabled="settingsEnvironment.isDefault" />
                 </label>
                 <input v-model="environmentDraftName" placeholder="新环境名称" @keydown.enter="addEnvironment" />
-                <button title="添加环境" :disabled="!environmentDraftName.trim()" @click="addEnvironment"><Plus :size="14" /></button>
-                <button title="删除当前环境" :disabled="workspace.environments.length <= 1 || settingsEnvironment?.isDefault" @click="removeEnvironment"><Trash2 :size="14" /></button>
+                <button class="dialog-button" title="添加环境" :disabled="!environmentDraftName.trim()" @click="addEnvironment"><Plus :size="14" />添加</button>
+                <button class="dialog-button danger-outline" title="删除当前环境" :disabled="workspace.environments.length <= 1 || settingsEnvironment?.isDefault" @click="removeEnvironment"><Trash2 :size="14" />删除</button>
               </div>
               <div class="environment-create">
                 <div class="environment-create-fields direct-variable-fields">
@@ -5538,8 +5466,8 @@ onBeforeUnmount(() => {
         <div class="confirm-icon"><AlertTriangle :size="20" /></div>
         <div class="confirm-copy"><h3>{{ confirmDialog.title }}</h3><p>{{ confirmDialog.message }}</p></div>
         <div class="confirm-actions">
-          <button type="button" class="dialog-button" @click="resolveConfirm(false)">{{ confirmDialog.cancelLabel }}</button>
-          <button type="submit" class="dialog-button danger-confirm">{{ confirmDialog.confirmLabel }}</button>
+          <button type="button" class="dialog-button" @click="resolveConfirm(false)"><X v-if="confirmDialog.destructive" :size="14" /><CopyPlus v-else :size="14" />{{ confirmDialog.cancelLabel }}</button>
+          <button type="submit" :class="confirmDialog.destructive ? 'dialog-button danger-confirm' : 'primary-button'"><Check :size="14" />{{ confirmDialog.confirmLabel }}</button>
         </div>
       </form>
     </div>
@@ -5549,8 +5477,8 @@ onBeforeUnmount(() => {
       <header>
         <div><Terminal :size="16" /><strong>Console</strong><span>{{ scriptLogs.length }} 条</span></div>
         <div>
-          <button class="console-command" :disabled="!scriptLogs.length" @click="scriptLogs = []"><Trash2 :size="14" />清空</button>
-          <button class="icon-button small" title="关闭 Console" @click="consoleOpen = false"><X :size="16" /></button>
+          <button class="dialog-button danger-outline" :disabled="!scriptLogs.length" @click="scriptLogs = []"><Trash2 :size="14" />清空</button>
+          <button class="dialog-button danger-outline" title="关闭 Console" @click="consoleOpen = false"><X :size="14" />关闭</button>
         </div>
       </header>
       <div v-if="scriptLogs.length" class="global-console-logs">

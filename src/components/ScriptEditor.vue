@@ -12,6 +12,7 @@ import { indentWithTab } from "@codemirror/commands";
 import { EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
+import { proxyRulesLanguage } from "../services/proxyRulesLanguage.js";
 
 const props = defineProps({
   modelValue: { type: String, default: "" },
@@ -19,6 +20,7 @@ const props = defineProps({
   variables: { type: Array, default: () => [] },
   language: { type: String, default: "javascript" },
   showToolbar: { type: Boolean, default: true },
+  readOnly: Boolean,
 });
 const emit = defineEmits(["update:modelValue"]);
 const host = ref(null);
@@ -319,11 +321,16 @@ onMounted(() => {
       doc: props.modelValue,
       extensions: [
         basicSetup,
+        EditorState.readOnly.of(props.readOnly),
+        EditorView.editable.of(!props.readOnly),
         Prec.highest(keymap.of([indentWithTab])),
         EditorState.tabSize.of(2),
         indentUnit.of("  "),
         indentOnInput(),
-        props.language === "json" ? json() : javascript(),
+        props.language === "proxy-rules" ? proxyRulesLanguage : props.language === "json" ? json() : javascript(),
+        ...(props.language === "proxy-rules" ? [EditorView.contentAttributes.of({
+          "aria-label": "转发规则", "aria-describedby": "debug-rules-format", spellcheck: "false",
+        })] : []),
         ...(dark ? [oneDark] : []),
         ...(!dark ? [syntaxHighlighting(lightHighlight)] : []),
         ...(props.language === "javascript"
@@ -332,7 +339,7 @@ onMounted(() => {
         EditorView.lineWrapping,
         EditorView.updateListener.of((update) => {
           hasSelection.value = !update.state.selection.main.empty;
-          if (update.docChanged) emit("update:modelValue", update.state.doc.toString());
+          if (!props.readOnly && update.docChanged) emit("update:modelValue", update.state.doc.toString());
         }),
         EditorView.theme({
           "&": { height: "100%", color: dark ? "#d7dce1" : "#29343c", backgroundColor: dark ? "#16181a" : "#f3f5f5" },
@@ -363,7 +370,7 @@ onBeforeUnmount(() => view?.destroy());
 
 <template>
   <div class="script-editor-shell">
-    <div v-if="showToolbar" class="script-editor-toolbar">
+    <div v-if="showToolbar && !readOnly" class="script-editor-toolbar">
       <button class="format-button" :title="language === 'json' ? '格式化 JSON' : '格式化 JavaScript'" @click="formatCode"><Braces :size="14" />格式化</button>
       <template v-if="language === 'json'">
         <button class="format-button" title="压缩为单行 JSON" @click="minifyJson"><Minimize2 :size="14" />压缩</button>

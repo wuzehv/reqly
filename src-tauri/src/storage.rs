@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 pub(crate) const SCHEMA_VERSION: i64 = 3;
 const REQUEST_HISTORY_LIMIT: i64 = 10;
+const DEFAULT_DEBUG_PROXY_PORT: u16 = 8888;
 static ACTIVE_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub(crate) fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -139,6 +140,12 @@ pub(crate) struct WorkspaceSnapshot {
     pub(crate) deleted_requests: Vec<String>,
     #[serde(default)]
     pub(crate) request_history: Vec<Value>,
+    #[serde(default)]
+    pub(crate) debug_proxy_profiles: Vec<Value>,
+    #[serde(default)]
+    pub(crate) debug_proxy_port: Option<u16>,
+    #[serde(default)]
+    pub(crate) debug_proxy_decrypt_all: bool,
 }
 
 pub(crate) fn read_snapshot(app: &AppHandle) -> Result<WorkspaceSnapshot, String> {
@@ -182,7 +189,13 @@ pub(crate) fn read_snapshot_from(connection: &mut Connection) -> Result<Workspac
         let deleted_requests = query.query_map([], |row| row.get(0))?
             .collect::<Result<Vec<_>, _>>()?;
         let request_history = query_history(&connection)?;
-        Ok(WorkspaceSnapshot { schema_version: SCHEMA_VERSION, workspace, deleted_requests, request_history })
+        let debug_proxy_profiles = query_debug_proxy_profiles(&connection)?;
+        let debug_proxy_port = Some(query_debug_proxy_port(&connection, &debug_proxy_profiles)?);
+        let debug_proxy_decrypt_all = query_decrypt_all(&connection)?;
+        Ok(WorkspaceSnapshot {
+            schema_version: SCHEMA_VERSION, workspace, deleted_requests, request_history,
+            debug_proxy_port, debug_proxy_profiles, debug_proxy_decrypt_all,
+        })
     };
     snapshot().map_err(|error| error.to_string())
 }
@@ -201,10 +214,100 @@ pub(crate) fn write_snapshot(dir: &Path, snapshot: &WorkspaceSnapshot) -> Result
     for entry in &snapshot.request_history {
         insert_history(&transaction, entry)?;
     }
+    write_debug_proxy_profiles(&transaction, &snapshot.debug_proxy_profiles)?;
+    let port = snapshot.debug_proxy_port.filter(|port| *port > 0)
+        .unwrap_or_else(|| legacy_debug_proxy_port(&snapshot.debug_proxy_profiles));
+    write_debug_proxy_port(&transaction, port)?;
+    write_decrypt_all(&transaction, snapshot.debug_proxy_decrypt_all)?;
     transaction.execute("INSERT INTO metadata(key,value) VALUES('schema_version',?1)", [SCHEMA_VERSION.to_string()])
         .map_err(|error| error.to_string())?;
     transaction.commit().map_err(|error| error.to_string())?;
     connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").map_err(|error| error.to_string())
+}
+
+fn query_debug_proxy_profiles(connection: &Connection) -> Result<Vec<Value>, String> {
+    let json: Option<String> = connection.query_row(
+        "SELECT value FROM metadata WHERE key = 'debug_proxy_profiles'", [], |row| row.get(0),
+    ).optional().map_err(|error| error.to_string())?;
+    match json {
+        Some(data) => serde_json::from_str(&data).map_err(|error| error.to_string()),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn query_decrypt_all(connection: &Connection) -> Result<bool, String> {
+    connection.query_row("SELECT value = '1' FROM metadata WHERE key='debug_proxy_decrypt_all'", [], |row| row.get(0))
+        .optional().map(|value| value.unwrap_or(false)).map_err(|error| error.to_string())
+}
+
+fn write_decrypt_all(connection: &Connection, enabled: bool) -> Result<(), String> {
+    connection.execute("INSERT INTO metadata(key,value) VALUES('debug_proxy_decrypt_all',?1)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value", [if enabled { "1" } else { "0" }])
+        .map(|_| ()).map_err(|error| error.to_string())
+}
+
+pub(crate) fn load_decrypt_all(app: &AppHandle) -> Result<bool, String> {
+    query_decrypt_all(&open(app)?)
+}
+
+pub(crate) fn save_decrypt_all(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    crate::backup::ensure_no_pending_restore()?;
+    write_decrypt_all(&open(app)?, enabled)
+}
+
+fn legacy_debug_proxy_port(profiles: &[Value]) -> u16 {
+    profiles.iter().find_map(|profile| {
+        let port = u16::try_from(profile["port"].as_u64()?).ok()?;
+        (port != 0).then_some(port)
+    }).unwrap_or(DEFAULT_DEBUG_PROXY_PORT)
+}
+
+fn query_debug_proxy_port(connection: &Connection, profiles: &[Value]) -> Result<u16, String> {
+    let port: Option<String> = connection.query_row(
+        "SELECT value FROM metadata WHERE key = 'debug_proxy_port'", [], |row| row.get(0),
+    ).optional().map_err(|error| error.to_string())?;
+    Ok(port.and_then(|value| value.parse::<u16>().ok())
+        .filter(|port| *port > 0)
+        .unwrap_or_else(|| legacy_debug_proxy_port(profiles)))
+}
+
+fn write_debug_proxy_port(connection: &Connection, port: u16) -> Result<(), String> {
+    connection.execute(
+        "INSERT INTO metadata(key,value) VALUES('debug_proxy_port',?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [port.to_string()],
+    ).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn write_debug_proxy_profiles(connection: &Connection, profiles: &[Value]) -> Result<(), String> {
+    let data = serde_json::to_string(profiles).map_err(|error| error.to_string())?;
+    connection.execute(
+        "INSERT INTO metadata(key,value) VALUES('debug_proxy_profiles',?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [data],
+    ).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+pub(crate) fn load_debug_proxy_settings(app: &AppHandle) -> Result<(u16, Vec<Value>), String> {
+    let connection = open(app)?;
+    let profiles = query_debug_proxy_profiles(&connection)?;
+    Ok((query_debug_proxy_port(&connection, &profiles)?, profiles))
+}
+
+pub(crate) fn save_debug_proxy_profiles(app: &AppHandle, port: u16, profiles: &[Value]) -> Result<(), String> {
+    crate::backup::ensure_no_pending_restore()?;
+    let mut connection = open(app)?;
+    let transaction = connection.transaction().map_err(|error| error.to_string())?;
+    write_debug_proxy_port(&transaction, port)?;
+    write_debug_proxy_profiles(&transaction, profiles)?;
+    transaction.commit().map_err(|error| error.to_string())
+}
+
+pub(crate) fn save_debug_proxy_port(app: &AppHandle, port: u16) -> Result<(), String> {
+    crate::backup::ensure_no_pending_restore()?;
+    write_debug_proxy_port(&open(app)?, port)
 }
 
 fn query_history(connection: &Connection) -> Result<Vec<Value>, String> {
@@ -1091,6 +1194,27 @@ fn bool_int(value: &Value, key: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backup_round_trips_debug_proxy_settings() {
+        let original = tempfile::tempdir().unwrap();
+        let mut connection = open_database(&original.path().join("reqly.db")).unwrap();
+        save_with_connection(&mut connection, &json!({"collections": []})).unwrap();
+        let profile = json!({"id": "profile-1", "name": "本地", "port": 8888, "rules": [
+            {"source": "https://api.example.test", "target": "http://127.0.0.1:3000"}
+        ]});
+        write_debug_proxy_profiles(&connection, std::slice::from_ref(&profile)).unwrap();
+        assert_eq!(query_debug_proxy_port(&connection, std::slice::from_ref(&profile)).unwrap(), 8888);
+        write_debug_proxy_port(&connection, 9988).unwrap();
+        let snapshot = read_snapshot_from(&mut connection).unwrap();
+
+        let restored = tempfile::tempdir().unwrap();
+        write_snapshot(restored.path(), &snapshot).unwrap();
+        let connection = open_database(&restored.path().join("reqly.db")).unwrap();
+        let profiles = query_debug_proxy_profiles(&connection).unwrap();
+        assert_eq!(profiles, vec![profile]);
+        assert_eq!(query_debug_proxy_port(&connection, &profiles).unwrap(), 9988);
+    }
 
     #[test]
     fn migrates_embedded_requests_to_lazy_index() {

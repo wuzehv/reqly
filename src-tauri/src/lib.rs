@@ -13,10 +13,13 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod backup;
+mod debug_proxy;
+mod debug_proxy_server;
+mod debug_proxy_trust;
 mod mcp;
 mod storage;
+mod system_proxy;
 
-const RAW_REQUEST_CAPTURE_LIMIT: usize = 1024 * 1024;
 static COOKIE_JAR_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
 
 #[derive(Deserialize)]
@@ -51,6 +54,10 @@ pub(crate) struct RequestInput {
     #[serde(default)]
     pub(crate) timeout_ms: Option<u64>,
     pub(crate) proxy: ProxyConfig,
+    #[serde(skip)]
+    debug_proxy_certificate: Option<String>,
+    #[serde(skip)]
+    internal_proxy: bool,
 }
 
 #[derive(Deserialize)]
@@ -129,19 +136,6 @@ fn format_endpoint(address: Option<&str>, port: u16) -> Option<String> {
             format!("{address}:{port}")
         }
     })
-}
-
-fn append_capped(target: &mut Vec<u8>, data: &[u8], truncated: &mut bool) {
-    let remaining = RAW_REQUEST_CAPTURE_LIMIT.saturating_sub(target.len());
-    if remaining == 0 {
-        *truncated = true;
-        return;
-    }
-    let length = remaining.min(data.len());
-    target.extend_from_slice(&data[..length]);
-    if length < data.len() {
-        *truncated = true;
-    }
 }
 
 fn cookie_jar_path(app: &AppHandle, scope: &str) -> Result<PathBuf, String> {
@@ -264,7 +258,7 @@ async fn complete_mcp_request(
 }
 
 #[tauri::command]
-fn get_mcp_addresses(port: u16) -> Result<Vec<String>, String> {
+fn get_listener_addresses(port: u16) -> Result<Vec<String>, String> {
     let mut addresses = BTreeSet::new();
     for interface in if_addrs::get_if_addrs().map_err(|error| error.to_string())? {
         let ip = interface.ip();
@@ -272,7 +266,7 @@ fn get_mcp_addresses(port: u16) -> Result<Vec<String>, String> {
             continue;
         }
         if let IpAddr::V4(address) = ip {
-            addresses.insert(format!("http://{address}:{port}/mcp"));
+            addresses.insert(format!("http://{address}:{port}"));
         }
     }
     Ok(addresses.into_iter().collect())
@@ -367,6 +361,12 @@ fn execute_request_blocking(
         };
         easy.proxy(&proxy_url)
             .map_err(|error| format!("代理地址无效（{proxy_url}）：{error}"))?;
+        if input.internal_proxy {
+            easy.noproxy("").map_err(request_error)?;
+        }
+        if let Some(certificate) = &input.debug_proxy_certificate {
+            easy.ssl_cainfo_blob(certificate.as_bytes()).map_err(request_error)?;
+        }
         let mut ssl_options = SslOpt::new();
         ssl_options.revoke_best_effort(true);
         easy.ssl_options(&ssl_options).map_err(request_error)?;
@@ -463,13 +463,12 @@ fn execute_request_blocking(
     let mut status_text = String::new();
     let mut status_line = String::new();
     let mut raw_request = Vec::new();
-    let mut raw_request_truncated = false;
     {
         let mut transfer = easy.transfer();
         transfer
             .debug_function(|kind, data| match kind {
                 InfoType::HeaderOut => {
-                    append_capped(&mut raw_request, data, &mut raw_request_truncated);
+                    raw_request.extend_from_slice(data);
                     for line in String::from_utf8_lossy(data).lines() {
                         let line = line.trim_end_matches('\r');
                         if line.rsplit_once(" HTTP/").is_some() {
@@ -483,7 +482,7 @@ fn execute_request_blocking(
                     }
                 }
                 InfoType::DataOut => {
-                    append_capped(&mut raw_request, data, &mut raw_request_truncated);
+                    raw_request.extend_from_slice(data);
                 }
                 _ => {}
             })
@@ -565,10 +564,7 @@ fn execute_request_blocking(
     }
     let total_ms = duration_ms(total);
     let size = response_body.len();
-    let mut raw_request = String::from_utf8_lossy(&raw_request).into_owned();
-    if raw_request_truncated {
-        raw_request.push_str("\r\n[请求报文已在 1 MiB 处截断]");
-    }
+    let raw_request = String::from_utf8_lossy(&raw_request).into_owned();
 
     Ok(ResponseOutput {
         status: u16::try_from(status).unwrap_or(u16::MAX),
@@ -605,7 +601,8 @@ fn execute_request_blocking(
 }
 
 #[tauri::command]
-async fn send_request(app: AppHandle, input: RequestInput) -> Result<ResponseOutput, String> {
+async fn send_request(app: AppHandle, mut input: RequestInput) -> Result<ResponseOutput, String> {
+    use_running_proxy(&app, &mut input).await;
     let cookie_path = input
         .cookie_scope
         .as_deref()
@@ -615,8 +612,16 @@ async fn send_request(app: AppHandle, input: RequestInput) -> Result<ResponseOut
     execute_request(input, cookie_path).await
 }
 
+async fn use_running_proxy(app: &AppHandle, input: &mut RequestInput) {
+    if let Some((address, certificate)) = app.state::<debug_proxy::Manager>().client_proxy(&input.url).await {
+        input.proxy = ProxyConfig { enabled: true, url: address, username: String::new(), password: String::new() };
+        input.internal_proxy = true;
+        input.debug_proxy_certificate = certificate;
+    }
+}
+
 #[tauri::command]
-async fn get_public_ip(proxy: ProxyConfig) -> Result<PublicIpOutput, String> {
+async fn get_public_ip(app: AppHandle, proxy: ProxyConfig) -> Result<PublicIpOutput, String> {
     const PROVIDERS: [(&str, &str); 4] = [
         ("ifconfig.me", "https://ifconfig.me"),
         ("ipify", "https://api.ipify.org"),
@@ -625,7 +630,7 @@ async fn get_public_ip(proxy: ProxyConfig) -> Result<PublicIpOutput, String> {
     ];
     let mut failures = Vec::new();
     for (provider, url) in PROVIDERS {
-        let input = RequestInput {
+        let mut input = RequestInput {
             method: "GET".into(),
             url: url.into(),
             headers: vec![KeyValue {
@@ -639,7 +644,10 @@ async fn get_public_ip(proxy: ProxyConfig) -> Result<PublicIpOutput, String> {
             cookie_scope: None,
             timeout_ms: Some(4_000),
             proxy: proxy.clone(),
+            debug_proxy_certificate: None,
+            internal_proxy: false,
         };
+        use_running_proxy(&app, &mut input).await;
         match execute_request(input, None).await {
             Ok(response) if (200..300).contains(&response.status) => {
                 let address = response.body.trim();
@@ -684,10 +692,20 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(mcp::McpManager::default())
+        .manage(debug_proxy::Manager::default())
         .setup(|app| {
             let app_handle = app.handle().clone();
             storage::initialize(&app_handle).map_err(std::io::Error::other)?;
             let manager = app.state::<mcp::McpManager>().inner().clone();
+            let proxy_app = app_handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let proxy = proxy_app.state::<debug_proxy::Manager>();
+                match debug_proxy::start_default(&proxy_app, &proxy).await {
+                    Ok(Some(status)) => { let _ = proxy_app.emit("debug-proxy-started", status); }
+                    Ok(None) => {}
+                    Err(error) => { let _ = proxy_app.emit("debug-proxy-error", error); }
+                }
+            });
             let (enabled, port) = storage::load_workspace_index(&app_handle)
                 .ok()
                 .flatten()
@@ -727,17 +745,37 @@ pub fn run() {
             delete_request_history_entry,
             backup::workspace_backup,
             backup::take_restored_session,
+            debug_proxy::load_debug_proxy,
+            debug_proxy::load_debug_proxy_capture,
+            debug_proxy::save_debug_proxy_profiles,
+            debug_proxy::save_debug_proxy_port,
+            debug_proxy::start_debug_proxy,
+            debug_proxy::stop_debug_proxy,
+            debug_proxy::set_debug_proxy_system,
+            debug_proxy::set_debug_proxy_decryption,
+            debug_proxy::get_debug_proxy_system_state,
+            debug_proxy::get_debug_proxy_certificate_status,
+            debug_proxy::install_debug_proxy_certificate,
+            debug_proxy::clear_debug_proxy_captures,
             send_request,
             get_public_ip,
             clear_cookie_scope,
             configure_mcp,
             get_mcp_status,
             complete_mcp_request,
-            get_mcp_addresses,
+            get_listener_addresses,
             write_export_file,
             inspect_artifact_import,
             import_artifact
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                let manager = app.state::<debug_proxy::Manager>();
+                if let Err(error) = tauri::async_runtime::block_on(debug_proxy::stop_debug_proxy(manager)) {
+                    eprintln!("退出时关闭抓包代理失败：{error}");
+                }
+            }
+        });
 }

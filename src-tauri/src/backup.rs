@@ -804,6 +804,9 @@ mod tests {
                 }),
                 deleted_requests: vec!["deleted".into()],
                 request_history: Vec::new(),
+                debug_proxy_profiles: vec![json!({"id":"proxy-1","name":"本地","port":8888,"rules":[]})],
+                debug_proxy_port: Some(9988),
+                debug_proxy_decrypt_all: true,
             },
             session: json!({ "openRequestIds": ["request"] }),
             cookies: vec![Blob {
@@ -859,6 +862,9 @@ mod tests {
         assert!(request.get("archived").is_none());
         assert_eq!(request["pinned"], true);
         assert_eq!(restored.workspace["mcp"]["port"], 4777);
+        assert_eq!(restored.debug_proxy_profiles, backup.data.debug_proxy_profiles);
+        assert_eq!(restored.debug_proxy_port, backup.data.debug_proxy_port);
+        assert!(restored.debug_proxy_decrypt_all);
         assert_eq!(
             restored.workspace["environments"][0]["variables"][0]["isPrivate"],
             true

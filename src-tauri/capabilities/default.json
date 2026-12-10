@@ -7,6 +7,7 @@
     "core:default",
     "dialog:allow-save",
     "dialog:allow-open",
+    "dialog:allow-message",
     "opener:allow-open-url",
     "opener:allow-default-urls",
     "updater:allow-check",

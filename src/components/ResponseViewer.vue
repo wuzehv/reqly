@@ -9,7 +9,6 @@ import {
   ChevronDown,
   ChevronRight,
   CircleX,
-  Clock3,
   Copy,
   ExternalLink,
   FileText,
@@ -22,6 +21,9 @@ import {
   WifiOff,
 } from "@lucide/vue";
 import ResponseCodeViewer from "./ResponseCodeViewer.vue";
+import FormBodyViewer from "./FormBodyViewer.vue";
+import RequestDuration from "./RequestDuration.vue";
+import { formType } from "../services/bodyFormat.js";
 
 const props = defineProps({
   response: { type: Object, default: null },
@@ -32,6 +34,7 @@ const props = defineProps({
   emptyText: { type: String, default: "发送请求后，结果会显示在这里" },
   theme: { type: String, default: "light" },
   hideStatusAndDuration: { type: Boolean, default: false },
+  captureView: { type: Boolean, default: false },
 });
 const emit = defineEmits(["update:tab", "update:fullscreen", "load-public-ip", "create-request-from-url", "open-url"]);
 const copied = ref(false);
@@ -43,7 +46,7 @@ const activeTab = computed({
   get: () => props.tab,
   set: (value) => {
     emit("update:tab", value);
-    if (value === "timing" && props.response) emit("load-public-ip");
+    if (value === "timing" && props.response && !props.captureView) emit("load-public-ip");
   },
 });
 const isFullscreen = computed({
@@ -72,13 +75,15 @@ const displayedResponseBody = computed(() => {
   if (typeof body !== "string" || parsedResponseJson.value.valid) return body;
   return body.replace(/(?<!\\)\\u([0-9a-f]{4})/gi, (_match, code) => String.fromCharCode(Number.parseInt(code, 16)));
 });
-const responseContentType = computed(() => {
+const responseContentTypeHeader = computed(() => {
   const header = props.response?.headers?.find(([key]) => key.toLowerCase() === "content-type");
-  return String(header?.[1] || "").toLowerCase();
+  return String(header?.[1] || "");
 });
+const responseContentType = computed(() => responseContentTypeHeader.value.toLowerCase());
 const responseFormat = computed(() => {
   if (!props.response) return "text";
   const contentType = responseContentType.value;
+  if (formType(contentType)) return "form";
   const body = typeof props.response.body === "string" ? props.response.body.trimStart() : "";
   if (contentType.includes("html") || /^<!doctype\s+html|^<html[\s>]/i.test(body)) return "html";
   if (contentType.includes("xml") || /^<\?xml[\s>]/i.test(body) || /^<[A-Za-z_][\w:.-]*(?:\s|>)/.test(body)) return "xml";
@@ -94,6 +99,7 @@ const responseFormatLabel = computed(() => ({
   javascript: "JavaScript",
   css: "CSS",
   text: "Text",
+  form: "Form",
 }[responseFormat.value]));
 const requestHeaders = computed(() => props.response?.requestHeaders || []);
 const rawResponse = computed(() => {
@@ -432,9 +438,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleEscape));
         <button v-if="activeTab === 'body' && responseFormat === 'json' && jsonHasContainers" class="json-view-command" :title="jsonRootCollapsed ? '全部展开' : '全部折叠'" @click="setAllJsonCollapsed(!jsonRootCollapsed)"><ChevronDown v-if="jsonRootCollapsed" :size="13" /><ChevronRight v-else :size="13" />{{ jsonRootCollapsed ? '展开' : '折叠' }}</button>
         <span v-if="activeTab === 'body'" class="response-format">{{ responseFormatLabel }}</span>
         <span v-if="!hideStatusAndDuration" class="response-status" :class="statusClass">{{ response.status }} {{ response.statusText }}</span>
-        <span v-if="!hideStatusAndDuration" class="response-duration"><Clock3 :size="13" />{{ response.durationMs }} ms</span>
+        <RequestDuration v-if="!hideStatusAndDuration" class="response-duration" :milliseconds="response.durationMs" />
         <span v-if="response.size != null"><Gauge :size="13" />{{ formatBytes(response.size) }}</span>
-        <div v-if="activeTab === 'body'" class="response-actions">
+        <div v-if="activeTab === 'body' || (captureView && activeTab === 'raw')" class="response-actions">
           <button class="icon-button small" :title="copied ? '已复制' : '复制响应'" @click="copyResponse"><Check v-if="copied" :size="15" /><Copy v-else :size="15" /></button>
           <button class="icon-button small" :title="isFullscreen ? '退出全屏' : '全屏查看'" @click="isFullscreen = !isFullscreen"><Minimize2 v-if="isFullscreen" :size="15" /><Maximize2 v-else :size="15" /></button>
         </div>
@@ -467,6 +473,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleEscape));
           <template v-else><span class="json-close-spacer"></span><span v-if="row.key !== null" class="json-key">{{ JSON.stringify(row.key) }}: </span><span v-if="typeof row.value === 'string'" class="json-string"><template v-for="(segment, index) in jsonValueSegments(row.value)" :key="index"><button v-if="segment.type === 'url'" class="response-url-link" @click.stop="showJsonUrlMenu($event, segment.text)">{{ segment.text }}</button><span v-else>{{ segment.text }}</span></template></span><span v-else :class="jsonValueClass(row.value)">{{ jsonValueText(row.value) }}</span><span>{{ row.last ? '' : ',' }}</span></template>
         </div>
       </div>
+      <FormBodyViewer v-else-if="activeTab === 'body' && responseFormat === 'form'" :body="response.body || ''" :content-type="responseContentTypeHeader" :theme="theme" />
       <ResponseCodeViewer v-else-if="activeTab === 'body'" :key="`${responseFormat}-${theme}`" :content="displayedResponseBody" :language="responseFormat" :theme="theme" @url-click="showUrlMenu" />
       <ResponseCodeViewer v-else-if="activeTab === 'raw'" :key="`raw-${theme}`" :content="rawResponse" language="text" :theme="theme" @url-click="showUrlMenu" />
       <div v-else-if="activeTab === 'timing'" class="response-timing">
@@ -475,6 +482,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleEscape));
           <div><span>首字节</span><strong>{{ formatTiming(response.timings.totalMs - response.timings.downloadMs) }}</strong></div>
           <div><span>重定向</span><strong>{{ response.timings.redirectCount ? `${response.timings.redirectCount} 次 / ${formatTiming(response.timings.redirectMs)}` : '无' }}</strong></div>
         </div>
+        <div v-else-if="captureView" class="timing-summary">
+          <div><span>总耗时</span><strong>{{ formatTiming(response.durationMs) }}</strong></div>
+        </div>
         <div v-if="timingStages.length" class="timing-waterfall">
           <div v-for="stage in timingStages" :key="stage.key" class="timing-row">
             <div class="timing-label"><strong>{{ stage.label }}</strong><span>{{ stage.description }}</span></div>
@@ -482,7 +492,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleEscape));
             <code>{{ formatTiming(stage.duration) }}</code>
           </div>
         </div>
-        <div v-else class="timing-unavailable">当前运行模式无法读取底层网络阶段耗时。</div>
+        <div v-else-if="!captureView" class="timing-unavailable">当前运行模式无法读取底层网络阶段耗时。</div>
         <div v-if="connectionDetails.length" class="timing-connection">
           <h3>连接信息</h3>
            <div v-for="([label, value]) in connectionDetails" :key="label">
