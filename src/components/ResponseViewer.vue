@@ -162,8 +162,20 @@ const displayedErrorMessage = computed(() => props.response
   ? props.errorMessage.replace(/^Post Script 执行失败[：:]\s*/, "")
   : props.errorMessage,
 );
+const captureError = computed(() => props.captureView ? props.response?.captureError || "" : "");
+const showCaptureError = computed(() => Boolean(captureError.value && activeTab.value === "body"));
+const upstreamErrorPrefix = /^连接上游 (\S+) 失败[：:]\s*/;
+const captureErrorUpstream = computed(() => captureError.value.match(upstreamErrorPrefix)?.[1] || "");
 const requestErrorInsight = computed(() => {
-  const message = displayedErrorMessage.value;
+  const message = captureError.value
+    ? captureError.value.replace(upstreamErrorPrefix, "")
+    : displayedErrorMessage.value;
+  if (captureError.value && /响应头超时/.test(message)) {
+    return { icon: WifiOff, title: "等待上游响应超时", summary: "代理在限定时间内未收到上游响应头。" };
+  }
+  if (captureErrorUpstream.value && /deadline has elapsed|timed? out|timeout/i.test(message)) {
+    return { icon: WifiOff, title: "连接上游超时", summary: "代理未能在限定时间内连接到上游服务。" };
+  }
   if (message.startsWith("未找到环境变量：")) {
     return {
       icon: CircleX,
@@ -236,7 +248,7 @@ const requestErrorInsight = computed(() => {
       hint: "可能原因：系统代理或 VPN 干扰 TLS、系统时间错误、证书过期或不受信任、服务器 TLS 配置异常。不要通过关闭证书验证来绕过此错误。",
     };
   }
-  if (/timed? out|timeout|operation timeout|请求超时|\[28\]/i.test(message)) {
+  if (/timed? out|timeout|deadline has elapsed|请求超时|\[28\]/i.test(message)) {
     return {
       icon: WifiOff,
       title: "请求连接超时",
@@ -266,6 +278,13 @@ const requestErrorInsight = computed(() => {
       title: "网络传输被中断",
       summary: "连接已建立，但在发送请求或接收响应时意外断开。",
       hint: "可能原因：服务端主动关闭连接、网络瞬断、代理/VPN 中断长连接，或请求体超过网关限制。",
+    };
+  }
+  if (captureError.value) {
+    return {
+      icon: CircleX,
+      title: captureErrorUpstream.value ? "连接上游失败" : "代理处理请求时出错",
+      summary: "",
     };
   }
   return {
@@ -407,9 +426,11 @@ async function copyResponse() {
   if (!props.response) return;
   const content = activeTab.value === "raw"
     ? rawResponse.value
-    : typeof displayedResponseBody.value === "string"
-      ? displayedResponseBody.value
-      : stringifyObject(displayedResponseBody.value, 2);
+    : showCaptureError.value && !props.response.body
+      ? captureError.value
+      : typeof displayedResponseBody.value === "string"
+        ? displayedResponseBody.value
+        : stringifyObject(displayedResponseBody.value, 2);
   await navigator.clipboard.writeText(content);
   copied.value = true;
   window.setTimeout(() => (copied.value = false), 1200);
@@ -436,7 +457,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleEscape));
       </nav>
       <div v-if="response" class="response-meta">
         <button v-if="activeTab === 'body' && responseFormat === 'json' && jsonHasContainers" class="json-view-command" :title="jsonRootCollapsed ? '全部展开' : '全部折叠'" @click="setAllJsonCollapsed(!jsonRootCollapsed)"><ChevronDown v-if="jsonRootCollapsed" :size="13" /><ChevronRight v-else :size="13" />{{ jsonRootCollapsed ? '展开' : '折叠' }}</button>
-        <span v-if="activeTab === 'body'" class="response-format">{{ responseFormatLabel }}</span>
+        <span v-if="activeTab === 'body' && (!showCaptureError || response.body)" class="response-format">{{ responseFormatLabel }}</span>
         <span v-if="!hideStatusAndDuration" class="response-status" :class="statusClass">{{ response.status }} {{ response.statusText }}</span>
         <RequestDuration v-if="!hideStatusAndDuration" class="response-duration" :milliseconds="response.durationMs" />
         <span v-if="response.size != null"><Gauge :size="13" />{{ formatBytes(response.size) }}</span>
@@ -448,11 +469,15 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleEscape));
     </div>
     <div v-if="scriptWarnings.length" class="pre-script-warning-state" :title="scriptWarnings.join('\n')"><AlertTriangle :size="14" /><strong>Pre Script 环境变量警告</strong><span>{{ scriptWarnings.join('；') }}</span></div>
     <div v-if="errorMessage && response" class="script-error-state"><CircleX :size="14" /><strong>Post Script 执行失败</strong><span>{{ displayedErrorMessage }}</span></div>
-    <div v-if="errorMessage && !response" class="error-state">
-      <component :is="requestErrorInsight.icon" class="error-state-icon" :size="30" />
+    <div
+      v-if="showCaptureError || (errorMessage && !response)"
+      class="error-state"
+      :class="{ 'error-state-with-body': showCaptureError && response.body }"
+    >
+      <component :is="requestErrorInsight.icon" class="error-state-icon" :size="30" aria-hidden="true" />
       <strong>{{ requestErrorInsight.title }}</strong>
       <span v-if="requestErrorInsight.summary" class="error-state-summary">{{ requestErrorInsight.summary }}</span>
-      <code class="error-state-details">{{ displayedErrorMessage }}</code>
+      <code class="error-state-details">{{ showCaptureError ? captureError : displayedErrorMessage }}</code>
       <p v-if="requestErrorInsight.hint" class="error-state-hint">{{ requestErrorInsight.hint }}</p>
       <div v-if="requestErrorInsight.causes" class="error-state-causes">
         <span class="error-state-causes-label">可能原因</span>
@@ -461,7 +486,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleEscape));
         </ul>
       </div>
     </div>
-    <template v-else-if="response">
+    <template v-if="response && (!showCaptureError || response.body)">
       <div v-if="activeTab === 'body' && responseFormat === 'json' && parsedResponseJson.valid" class="response-json-tree">
         <div v-for="row in jsonRows" :key="row.id" class="json-tree-row" :style="{ paddingLeft: `${12 + row.depth * 18}px` }">
           <template v-if="row.kind === 'open'">
@@ -505,7 +530,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleEscape));
       <div v-else-if="activeTab === 'request-headers'" class="response-headers"><div v-for="([key, value], index) in requestHeaders" :key="`${key}-${index}`"><strong>{{ key }}</strong><span>{{ value }}</span></div></div>
       <div v-else class="response-headers"><div v-for="([key, value], index) in response.headers" :key="`${key}-${index}`"><strong>{{ key }}</strong><span>{{ value }}</span></div></div>
     </template>
-    <div v-else class="response-empty"><Braces :size="30" /><strong>等待响应</strong><span>{{ emptyText }}</span></div>
+    <div v-else-if="!response && !errorMessage" class="response-empty"><Braces :size="30" /><strong>等待响应</strong><span>{{ emptyText }}</span></div>
     <Teleport to="body">
       <button v-if="urlMenu.open" class="response-url-backdrop" aria-label="关闭 URL 操作菜单" @click="urlMenu.open = false"></button>
       <div v-if="urlMenu.open" class="response-url-menu" :class="`theme-${theme}`" :style="{ top: `${urlMenu.top}px`, left: `${urlMenu.left}px` }">

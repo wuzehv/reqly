@@ -72,6 +72,7 @@ const bodyType = computed(() => {
 <style scoped>
 .url-bar.capture-url-bar { grid-template-columns: minmax(76px, 104px) minmax(0, 1fr); }
 .url-bar.capture-url-actions { grid-template-columns: minmax(0, 76px) minmax(0, 1fr) auto; padding-inline: 12px; }
-.capture-url-actions > :last-child { align-self: center; margin-inline-start: 8px; }
+.capture-url-actions .url-input { border-inline-end: 0; }
+.capture-url-actions > :slotted(.send-button) { border-radius: 0 5px 5px 0; padding-inline: 10px; white-space: nowrap; }
 .captured-method { display: flex; align-items: center; width: max-content; min-width: 100%; cursor: text; }
 </style>

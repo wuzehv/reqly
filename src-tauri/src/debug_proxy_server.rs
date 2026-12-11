@@ -4,7 +4,11 @@ use http::{
     HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Version, uri::Authority,
 };
 use http_body::{Body as HttpBody, Frame, SizeHint};
-use hyper::{body::Incoming, server::conn::http1, service::service_fn};
+use hyper::{
+    body::Incoming,
+    server::conn::{http1, http2},
+    service::service_fn,
+};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::{
     client::legacy::{
@@ -143,7 +147,7 @@ impl CertificateAuthority {
             PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
         )
         .map_err(string_error)?;
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         Ok(Arc::new(config))
     }
 }
@@ -637,13 +641,25 @@ impl Server {
         else {
             return;
         };
-        let service = service_fn(|request| async {
-            Ok::<_, Infallible>(self.forward(request, Some(&origin)).await)
+        let server = Arc::clone(self);
+        let origin = Arc::new(origin);
+        let service = service_fn(move |request| {
+            let server = Arc::clone(&server);
+            let origin = Arc::clone(&origin);
+            async move { Ok::<_, Infallible>(server.forward(request, Some(&origin)).await) }
         });
-        let _ = http1::Builder::new()
-            .timer(TokioTimer::new())
-            .serve_connection(TokioIo::new(stream), service)
-            .await;
+        let negotiated_h2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
+        let io = TokioIo::new(stream);
+        if negotiated_h2 {
+            let _ = http2::Builder::new(TokioExecutor::new())
+                .serve_connection(io, service)
+                .await;
+        } else {
+            let _ = http1::Builder::new()
+                .timer(TokioTimer::new())
+                .serve_connection(io, service)
+                .await;
+        }
     }
 
     async fn forward(&self, request: Request<Incoming>, tunnel: Option<&Url>) -> Response<Body> {
@@ -702,6 +718,7 @@ impl Server {
         };
         let request_encoding = encoding(&parts.headers);
         let request_preview = Arc::new(Mutex::new(Preview::default()));
+        let downstream_version = parts.version;
         parts.uri = uri;
         parts.version = Version::HTTP_11;
         strip_hop_headers(&mut parts.headers);
@@ -753,7 +770,7 @@ impl Server {
             .get::<hyper_util::client::legacy::connect::HttpInfo>()
             .map(|info| info.remote_addr().ip().to_string())
             .or_else(|| connect_ip.map(|ip| ip.to_string()));
-        parts.version = Version::HTTP_11;
+        parts.version = downstream_version;
         strip_hop_headers(&mut parts.headers);
         parts.extensions.clear();
         capture.status = parts.status.as_u16();
@@ -789,7 +806,20 @@ impl Server {
 
 fn request_url(parts: &http::request::Parts, tunnel: Option<&Url>) -> Result<Url, String> {
     if let Some(origin) = tunnel {
-        if parts.uri.authority().is_some() || parts.method == Method::CONNECT {
+        if parts.method == Method::CONNECT {
+            return Err("HTTPS 隧道内的请求地址无效".into());
+        }
+        if parts.version == Version::HTTP_2 {
+            let Some(authority) = parts.uri.authority() else {
+                return Err("HTTPS 隧道内缺少请求域名".into());
+            };
+            if parts.uri.scheme_str() != Some("https") {
+                return Err("HTTPS 隧道内的请求协议无效".into());
+            }
+            if parse_url(&format!("https://{authority}"))?.origin() != origin.origin() {
+                return Err("请求域名与 HTTPS 隧道不一致".into());
+            }
+        } else if parts.uri.authority().is_some() {
             return Err("HTTPS 隧道内的请求地址无效".into());
         }
         if let Some(host) = parts.headers.get(http::header::HOST) {
@@ -1041,6 +1071,103 @@ mod tests {
     use curl::easy::{Easy, SslOpt};
     use std::{future::Future, net::SocketAddr};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::{
+        TlsConnector,
+        rustls::{
+            ClientConfig, RootCertStore,
+            pki_types::{CertificateDer, ServerName, pem::PemObject},
+        },
+    };
+
+    #[tokio::test]
+    async fn multiplexes_intercepted_https_requests_over_one_h2_connection() {
+        let upstream = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let router = axum::Router::new().fallback(move |request: Request<Body>| {
+            let barrier = barrier.clone();
+            async move {
+                barrier.wait().await;
+                request.uri().to_string()
+            }
+        });
+        let profile = profile(&format!(
+            "http://{}/internal",
+            upstream.local_addr().unwrap()
+        ));
+        let upstream_task = tokio::spawn(async move { axum::serve(upstream, router).await });
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let routes = Routes::parse(&profile, address.port()).unwrap();
+        let ca = Arc::new(CertificateAuthority::generate().unwrap());
+        let (sender, mut captures) = tokio::sync::mpsc::unbounded_channel();
+        let server = Server::new(profile, routes, ca.clone(), move |capture| {
+            let _ = sender.send(capture);
+        })
+        .unwrap();
+        let proxy_task = tokio::spawn(server.serve(listener));
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            stream
+                .write_all(b"CONNECT debug.example.test:443 HTTP/1.1\r\nHost: debug.example.test:443\r\n\r\n")
+                .await
+                .unwrap();
+            let mut reply = Vec::new();
+            while !reply.ends_with(b"\r\n\r\n") {
+                reply.push(stream.read_u8().await.unwrap());
+            }
+            assert!(reply.starts_with(b"HTTP/1.1 200"));
+
+            let mut roots = RootCertStore::empty();
+            roots.add(CertificateDer::from_pem_slice(ca.certificate.as_bytes()).unwrap()).unwrap();
+            let mut config = ClientConfig::builder_with_provider(
+                tokio_rustls::rustls::crypto::ring::default_provider().into(),
+            )
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+            config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+            let tls = TlsConnector::from(Arc::new(config))
+                .connect(ServerName::try_from("debug.example.test").unwrap(), stream)
+                .await
+                .unwrap();
+            assert_eq!(tls.get_ref().1.alpn_protocol(), Some(b"h2".as_slice()));
+            let (client, connection) = hyper::client::conn::http2::handshake(
+                TokioExecutor::new(),
+                TokioIo::new(tls),
+            )
+            .await
+            .unwrap();
+            let client_task = tokio::spawn(connection);
+            async fn fetch(mut client: hyper::client::conn::http2::SendRequest<Body>, path: &str) -> Bytes {
+                client.ready().await.unwrap();
+                let response = client
+                    .send_request(Request::builder()
+                        .version(Version::HTTP_2)
+                        .uri(format!("https://debug.example.test/api/{path}"))
+                        .body(Body::empty()).unwrap())
+                    .await.unwrap();
+                assert_eq!(response.version(), Version::HTTP_2);
+                assert_eq!(response.status(), StatusCode::OK);
+                to_bytes(Body::new(response.into_body()), 1024).await.unwrap()
+            }
+            let (first, second) = tokio::join!(fetch(client.clone(), "one"), fetch(client, "two"));
+            assert_eq!(first, "/internal/one");
+            assert_eq!(second, "/internal/two");
+            for _ in 0..2 {
+                let capture = captures.recv().await.unwrap();
+                assert!(capture.rule_matched);
+                assert!(capture.downgraded);
+                assert!(capture.error.is_empty());
+            }
+            client_task.abort();
+        })
+        .await
+        .unwrap();
+        proxy_task.abort();
+        upstream_task.abort();
+    }
 
     #[tokio::test]
     async fn live_rule_and_decryption_changes_update_open_tunnels() {

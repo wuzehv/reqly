@@ -44,22 +44,26 @@ const captures = ref([]);
 const status = ref(null);
 const port = ref(null);
 const savedPort = ref(null);
-const listenerAddresses = ref(null);
+const listenerAddresses = ref([]);
 const addressDialog = ref(null);
+const loadingAddresses = ref(false);
 const addressDismissedByEsc = ref(false);
 watch([() => status.value?.address, () => props.visible], () => addressDialog.value?.close());
 
 async function openAddresses() {
   const address = status.value?.address;
-  if (!address || !addressDialog.value) return;
-  listenerAddresses.value = null;
-  addressDialog.value.showModal();
+  if (!address || !props.visible || !addressDialog.value || addressDialog.value.open || loadingAddresses.value) return;
+  loadingAddresses.value = true;
   try {
+    listenerAddresses.value = [];
     const addresses = await invoke("get_listener_addresses", { port: Number(new URL(address).port || 80) });
-    if (addressDialog.value?.open && status.value?.address === address) listenerAddresses.value = addresses;
+    listenerAddresses.value = addresses;
+    await nextTick();
+    if (props.visible && status.value?.address === address) addressDialog.value?.showModal();
   } catch (error) {
-    addressDialog.value?.close();
-    throw error;
+    showError(error);
+  } finally {
+    loadingAddresses.value = false;
   }
 }
 const configProfileId = ref("");
@@ -163,6 +167,7 @@ const captureResponse = computed(() => {
     requestHeaders,
     headers: item.responseHeaders || [],
     body: item.responseBody ?? "",
+    captureError: item.error || "",
     rawRequest: [
       `${item.method} ${item.url}`,
       ...requestHeaders.map(([name, value]) => `${name}: ${value}`),
@@ -445,8 +450,9 @@ function clearCaptures() {
         </span>
         <button v-if="status" type="button" class="icon-button listener-control listener-stop" title="停止监听" aria-label="停止监听" :disabled="busy" @click="perform(stop)"><Square :size="16" fill="currentColor" aria-hidden="true" /></button>
         <button v-else type="button" class="icon-button listener-control listener-start" title="启动监听" aria-label="启动监听" :disabled="busy" @click="perform(async () => updateStatus(await invoke('start_debug_proxy', { profileId: configProfileId || null })))"><Play :size="16" fill="currentColor" aria-hidden="true" /></button>
-        <button type="button" class="dialog-button debug-address-trigger" aria-haspopup="dialog" aria-controls="proxy-address-dialog" :disabled="busy || !status" @click="perform(openAddresses)">
-          <Link2 :size="14" aria-hidden="true" /><span>查看地址</span>
+        <button type="button" class="dialog-button debug-address-trigger" aria-haspopup="dialog" aria-controls="proxy-address-dialog" :aria-busy="loadingAddresses" :disabled="busy || !status" @click="openAddresses">
+          <span v-if="loadingAddresses" class="spinner" aria-hidden="true"></span>
+          <Link2 v-else :size="14" aria-hidden="true" /><span>查看地址</span>
         </button>
       </div>
       <div v-if="systemProxySupported" class="debug-bar debug-toolbar-group" role="group" aria-label="代理操作">
@@ -475,8 +481,8 @@ function clearCaptures() {
         <h3 id="proxy-address-title">代理地址</h3>
         <button type="button" class="dialog-button danger-outline" autofocus @click="addressDialog.close()"><X :size="14" aria-hidden="true" /><span>关闭</span></button>
       </header>
-      <ListenerAddressList v-if="listenerAddresses?.length" :addresses="listenerAddresses" @error="showError" />
-      <p v-else role="status">{{ listenerAddresses ? "暂无可用地址" : "正在读取地址…" }}</p>
+      <ListenerAddressList v-if="listenerAddresses.length" :addresses="listenerAddresses" @error="showError" />
+      <p v-else role="status">暂无可用地址</p>
     </dialog>
     <div v-if="ready && activeTab === 'config'" class="debug-flow workspace-split" :style="{ '--sidebar-width': `${sidebarWidth}px` }">
       <section id="debug-config-list" class="debug-card debug-list debug-config-list" aria-label="代理配置列表">
@@ -552,7 +558,6 @@ function clearCaptures() {
         @create-request-from-url="emit('create-request-from-url', $event)"
         @open-url="emit('open-url', $event)"
       >
-          <p v-if="capture.error" class="debug-error">{{ capture.error }}</p>
             <RequestPane
               read-only
               :tab="requestTab"
@@ -565,9 +570,9 @@ function clearCaptures() {
               :theme="theme"
             >
               <template #actions>
-                <button type="button" class="primary-button" title="添加到自动生成接口" :disabled="importingCapture" @click="emit('import-capture', capture)">
+                <button type="button" class="send-button" title="添加到自动生成接口" :disabled="importingCapture" @click="emit('import-capture', capture)">
                   <span v-if="importingCapture" class="spinner" aria-hidden="true"></span>
-                  <FileInput v-else :size="14" aria-hidden="true" />{{ importingCapture ? "添加中…" : "添加接口" }}
+                  <FileInput v-else :size="17" aria-hidden="true" />{{ importingCapture ? "添加中…" : "添加接口" }}
                 </button>
               </template>
             </RequestPane>
@@ -629,6 +634,7 @@ function clearCaptures() {
 .debug-profile-hint .lucide-play { color: var(--status-success); }
 .debug-config-header { display: flex; align-items: end; justify-content: space-between; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line-soft); }
 .debug-config-header .field { flex: 1; min-width: 0; max-width: 400px; }
+.debug-config-header .field input { font-family: var(--font-sans); }
 .debug-rules { display: flex; flex-direction: column; flex: 1; min-height: 120px; gap: 8px; }
 .debug-rules > strong { color: var(--text); }
 .debug-listener-state { display: inline-flex; align-items: center; gap: 6px; }
