@@ -31,11 +31,11 @@ pub(crate) fn active_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     ACTIVE_DATA_DIR.get().cloned().map_or_else(|| app_data_dir(app), Ok)
 }
 
-fn open(app: &AppHandle) -> Result<Connection, String> {
+pub(crate) fn open(app: &AppHandle) -> Result<Connection, String> {
     open_database(&database_path(app)?)
 }
 
-fn open_database(path: &Path) -> Result<Connection, String> {
+pub(crate) fn open_database(path: &Path) -> Result<Connection, String> {
     let connection = Connection::open(path).map_err(|error| error.to_string())?;
     // Retain the old archive column for compatibility with existing databases.
     connection.execute_batch(
@@ -154,6 +154,10 @@ pub(crate) fn read_snapshot(app: &AppHandle) -> Result<WorkspaceSnapshot, String
 }
 
 pub(crate) fn read_snapshot_from(connection: &mut Connection) -> Result<WorkspaceSnapshot, String> {
+    read_workspace_data(connection, true)
+}
+
+pub(crate) fn read_workspace_data(connection: &Connection, include_history: bool) -> Result<WorkspaceSnapshot, String> {
     let snapshot = || -> Result<WorkspaceSnapshot, Box<dyn std::error::Error>> {
         let connection = connection.unchecked_transaction()?;
         let data: String = connection.query_row(
@@ -188,7 +192,7 @@ pub(crate) fn read_snapshot_from(connection: &mut Connection) -> Result<Workspac
         let mut query = connection.prepare("SELECT id FROM deleted_requests ORDER BY id")?;
         let deleted_requests = query.query_map([], |row| row.get(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        let request_history = query_history(&connection)?;
+        let request_history = if include_history { query_history(&connection)? } else { vec![] };
         let debug_proxy_profiles = query_debug_proxy_profiles(&connection)?;
         let debug_proxy_port = Some(query_debug_proxy_port(&connection, &debug_proxy_profiles)?);
         let debug_proxy_decrypt_all = query_decrypt_all(&connection)?;
@@ -280,7 +284,7 @@ fn write_debug_proxy_port(connection: &Connection, port: u16) -> Result<(), Stri
     Ok(())
 }
 
-fn write_debug_proxy_profiles(connection: &Connection, profiles: &[Value]) -> Result<(), String> {
+pub(crate) fn write_debug_proxy_profiles(connection: &Connection, profiles: &[Value]) -> Result<(), String> {
     let data = serde_json::to_string(profiles).map_err(|error| error.to_string())?;
     connection.execute(
         "INSERT INTO metadata(key,value) VALUES('debug_proxy_profiles',?1)
@@ -945,10 +949,15 @@ fn first_request_id(container: &Value) -> Option<String> {
 }
 
 fn save_with_connection(connection: &mut Connection, workspace: &Value) -> Result<(), String> {
-    let mut index = workspace.clone();
     let transaction = connection
         .transaction()
         .map_err(|error| error.to_string())?;
+    write_workspace(&transaction, workspace)?;
+    transaction.commit().map_err(|error| error.to_string())
+}
+
+pub(crate) fn write_workspace(transaction: &Transaction, workspace: &Value) -> Result<(), String> {
+    let mut index = workspace.clone();
     let mut valid_containers = HashSet::new();
     for_each_container_mut(&mut index, |container_id, container| {
         valid_containers.insert(container_id.to_string());
@@ -1043,8 +1052,7 @@ fn save_with_connection(connection: &mut Connection, workspace: &Value) -> Resul
             .unwrap_or_default();
         index["selectedRequestId"] = Value::String(next_id);
     }
-    write_state(&transaction, &index)?;
-    transaction.commit().map_err(|error| error.to_string())
+    write_state(transaction, &index)
 }
 
 fn extract_all_requests(transaction: &Transaction, workspace: &mut Value) -> Result<(), String> {

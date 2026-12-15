@@ -293,6 +293,25 @@ function cancelProfileTimer(id) {
   profileTimers.delete(id);
 }
 
+async function flushProfiles() {
+  if (busy.value || savingPort.value) throw new Error("请等待抓包配置保存完成");
+  const pending = [...profileTimers.keys()];
+  pending.forEach(cancelProfileTimer);
+  await profileWrites;
+  for (const id of new Set([...pending, ...profileSaveErrors.keys()])) {
+    await queueProfileWrite(() => syncProfile(id));
+  }
+}
+
+function replaceProfiles(items) {
+  savedProfiles = structuredClone(items);
+  profiles.value = items;
+  if (!profile.value) configProfileId.value = items[0]?.id || "";
+  if (status.value && !items.some(item => item.id === status.value.profileId)) status.value.profileId = "";
+}
+
+defineExpose({ flushProfiles, replaceProfiles });
+
 function scheduleProfileSave(id) {
   cancelProfileTimer(id);
   profileTimers.set(id, setTimeout(() => {

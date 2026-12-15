@@ -651,7 +651,7 @@ fn atomic_write(path: &Path, bytes: &[u8], replace: bool) -> Result<(), String> 
     Ok(())
 }
 
-fn encryption_key(password: &str, salt: &[u8]) -> Result<aead::LessSafeKey, String> {
+pub(crate) fn derive_key(password: &str, salt: &[u8]) -> Zeroizing<[u8; 32]> {
     let mut key = Zeroizing::new([0; 32]);
     pbkdf2::derive(
         pbkdf2::PBKDF2_HMAC_SHA256,
@@ -660,6 +660,11 @@ fn encryption_key(password: &str, salt: &[u8]) -> Result<aead::LessSafeKey, Stri
         password.as_bytes(),
         key.as_mut(),
     );
+    key
+}
+
+fn encryption_key(password: &str, salt: &[u8]) -> Result<aead::LessSafeKey, String> {
+    let key = derive_key(password, salt);
     let key = aead::UnboundKey::new(&aead::AES_256_GCM, key.as_ref())
         .map_err(|_| "无法初始化备份加密")?;
     Ok(aead::LessSafeKey::new(key))

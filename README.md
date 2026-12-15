@@ -69,6 +69,22 @@ The desktop application stores data in `reqly.db`, an embedded SQLite database i
 
 The UI loads collection and request summaries at startup and fetches full request details only when a request is selected. Browser-only development mode continues to use the `reqly-workspace` localStorage entry.
 
+## GitHub Sync
+
+In the desktop app, open **设置 → GitHub 同步**. Click **获取令牌** to open [GitHub's fine-grained token form](https://github.com/settings/personal-access-tokens/new). Under **Repository access**, select only the intended private repository. Grant **Contents → Read and write**, generate the token, and copy it into Reqly. Enter `owner/repository` and the branch. **测试连接** checks read access and the branch. GitHub checks write permissions when you publish.
+
+1. On the first device, choose a sync password of at least 16 characters and select **预览同步**. Review uploads and deletions, then select **确认同步**. For an empty repository Reqly creates an initial README before publishing the workspace.
+2. On another device, use the same repository, branch, and sync password. Each device can have its own GitHub token. Review the merged changes before confirming.
+3. Repeat the manual sync on each device to exchange changes. Concurrent edits to the same object require choosing the local or remote version. Changes to the branch or local data after preview require a new preview.
+
+After a successful connection test or preview, Reqly remembers the repository and branch locally and protects the token and derived encryption key with Windows DPAPI, macOS Keychain, or Linux Secret Service. Credentials are scoped to that repository and branch and excluded from sync and backups. Leave the saved fields blank to reuse them. To replace an expired token, enter a new token and test the connection. **清除本机凭据** removes the saved token and key for the selected repository and branch.
+
+Reqly stores encrypted JSON files under `reqly/`, with one file per request, collection, subgroup, environment, script template, or capture profile. The encrypted manifest tracks the contents. Leave this directory under Reqly's control. The password derives the encryption key locally. Keep the password available for other devices.
+
+Sync includes public environment variables and request data including scripts and batch data. **同步私密变量** is off by default. Enable it on each device that should exchange private variables. The preference is local to the repository and branch. Private variables are encrypted separately per environment using a dedicated derived key. Conflicts are resolved per environment. Turning the option off preserves existing local and remote private variables. Clients must support sync format v2 to read a repository containing private variable files.
+
+Cookie jars, literal Cookie/Authorization/Proxy-Authorization/X-API-Key header values, attachment files and paths, history, and local device settings stay on the device. Other values in URLs, headers, request bodies, and scripts are included in the encrypted payload. Re-select local files on each device. Use a workspace snapshot for a complete local backup.
+
 ## Workspace Snapshots
 
 In the desktop app, open **设置 → 数据与备份** to create a local snapshot or export an encrypted `.reqly-backup` file. Import the file on another machine, enter its password, review the contents, and confirm the restore. Reqly creates a rollback snapshot of the current workspace before restarting into the restored one.

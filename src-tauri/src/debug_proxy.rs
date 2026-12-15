@@ -112,6 +112,22 @@ async fn bind_proxy_port(port: u16) -> Result<TcpListener, String> {
 }
 
 impl Manager {
+    pub(crate) async fn reload_profiles(&self, profiles: &Value) -> Result<(), String> {
+        let profiles: Vec<Profile> =
+            serde_json::from_value(profiles.clone()).map_err(|e| e.to_string())?;
+        let mut running = self.running.lock().await;
+        if let Some(active) = running.as_mut() {
+            let next = profiles
+                .into_iter()
+                .find(|p| p.id == active.profile.id)
+                .unwrap_or_else(Profile::direct);
+            let routes = Routes::parse(&next, active.port)?;
+            active.routing.send_replace((next.clone(), routes));
+            active.profile = next;
+        }
+        Ok(())
+    }
+
     fn writer(&self, app: &AppHandle) -> CaptureWriter {
         CaptureWriter {
             app: app.clone(),
@@ -213,6 +229,16 @@ fn read_profiles(profiles: Vec<Value>) -> Result<Vec<Profile>, String> {
         .map(serde_json::from_value)
         .collect::<Result<_, _>>()
         .map_err(|error| error.to_string())
+}
+
+pub(crate) fn validate_profiles(profiles: &[Value], port: u16) -> Result<(), String> {
+    if profiles.len() > 30 {
+        return Err("合并后超过 30 套代理配置".into());
+    }
+    for profile in read_profiles(profiles.to_vec())? {
+        Routes::parse(&profile, port).map_err(|e| format!("{} · {e}", profile.name))?;
+    }
+    Ok(())
 }
 
 #[tauri::command]

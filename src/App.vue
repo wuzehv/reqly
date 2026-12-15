@@ -18,6 +18,7 @@ import { isStructuredJson } from "./services/bodyFormat.js";
 import { requestDataFromCapture } from "./services/captureImport.js";
 import ScriptEditor from "./components/ScriptEditor.vue";
 import WorkspaceBackups from "./components/WorkspaceBackups.vue";
+import GitHubSync from "./components/GitHubSync.vue";
 import DebugProxy from "./components/DebugProxy.vue";
 import SidebarResizer from "./components/SidebarResizer.vue";
 import RequestHistoryRow from "./components/RequestHistoryRow.vue";
@@ -158,9 +159,14 @@ const makeRequest = (name = "新请求", url = "") => ({
 
 const defaultWorkspace = () => {
   const request = makeRequest("示例请求", "https://httpbin.org/get");
+  // Fresh installations share the built-in example's identity during the first sync.
+  request.id = "f94bb1cf-3d8b-436e-8a58-1d5e4d390006";
+  for (const field of ["params", "headers", "formBody", "formData"]) {
+    request[field][0].id = `${request.id}-${field}`;
+  }
   const environmentId = uid();
   return {
-    collections: [{ id: uid(), name: "我的接口", expanded: true, cookiePolicy: "environment", preScriptProfileId: "", preScriptPlaceholders: [], requests: [request], requestCount: 1, requestsLoaded: true, groups: [] }],
+    collections: [{ id: "4329ca1b-b89e-4968-99fc-752b45171538", name: "我的接口", expanded: true, cookiePolicy: "environment", preScriptProfileId: "", preScriptPlaceholders: [], requests: [request], requestCount: 1, requestsLoaded: true, groups: [] }],
     preScriptProfiles: [],
     selectedRequestId: request.id,
     variables: [],
@@ -257,9 +263,10 @@ const environmentDraftName = ref("");
 const subNamespaceParent = ref("");
 const subNamespaceDraft = ref("");
 const collapsedNamespaces = reactive({});
-const collapsedSettings = reactive({ theme: true, accent: true, mcp: true, proxy: true, variables: false, backups: true, about: true });
+const collapsedSettings = reactive({ theme: true, accent: true, mcp: true, proxy: true, variables: false, github: true, backups: true, about: true });
 const debugProxyWorkspace = ref(false);
 const debugProxyMounted = ref(false);
+const debugProxyRef = ref(null);
 const appVersion = ref("");
 const updaterState = reactive({
   checking: false,
@@ -4104,11 +4111,12 @@ async function saveDirtyRequest(id, snapshot) {
   }
 }
 
-async function prepareWorkspaceBackup() {
+async function flushWorkspaceChanges() {
   if (sendingRequestIds.size || batchRunning.value || importingArtifact.value || curlImporting.value || captureImporting.value) {
     throw new Error("请等待正在执行的请求或导入结束");
   }
   await nextTick();
+  await debugProxyRef.value?.flushProfiles();
   clearTimeout(saveTimer);
   requestSaveTimers.forEach((timer) => clearTimeout(timer));
   requestSaveTimers.clear();
@@ -4118,6 +4126,47 @@ async function prepareWorkspaceBackup() {
   for (const [id, snapshot] of updates) {
     if (dirtyRequestDetails.get(id) === snapshot) await saveDirtyRequest(id, snapshot);
   }
+}
+
+async function refreshSyncedWorkspace(result) {
+  if (!result.pulled) return;
+  // Replace the cached summaries and details together so an old editor cannot overwrite a pull.
+  const openIds = new Set(openRequestIds.value);
+  const loadedIds = new Set(workspace.collections.flatMap(requestContainers)
+    .filter(group => group.requestsLoaded).map(group => group.id));
+  const index = await invoke("load_workspace");
+  suppressWorkspaceSave += 1;
+  try {
+    const next = normalizeWorkspace(index);
+    const selectedId = next.selectedRequestId;
+    next.selectedRequestId = "";
+    requestSelectionVersion++;
+    workspaceSyncVersion++;
+    requestGroupLoadPromises.clear();
+    requestDetails.clear();
+    saveCurrentRequestSession();
+    clearSelectedRequestView(false);
+    Object.assign(workspace, next);
+    settingsEnvironmentId.value = workspace.activeEnvironmentId;
+    const syncedIds = new Set(result.requestIds);
+    const removed = [...new Set([...openIds, ...requestSessions.keys()])].filter(id => !syncedIds.has(id));
+    if (removed.length) purgeDeletedRequestState(removed);
+    for (const group of workspace.collections.flatMap(requestContainers)) {
+      if (loadedIds.has(group.id) || group.expanded) await loadGroupRequests(group);
+    }
+    for (const id of openRequestIds.value) {
+      if (!findRequestLocation(id)) await ensureRequestVisible(id);
+    }
+    if (selectedId) await changeSelectedRequest(selectedId);
+    if (result.profilesChanged) debugProxyRef.value?.replaceProfiles(result.profiles);
+    await nextTick();
+  } finally {
+    suppressWorkspaceSave--;
+  }
+}
+
+async function prepareWorkspaceBackup() {
+  await flushWorkspaceChanges();
   saveCurrentRequestSession();
   return cloneData({
     openRequestIds: openRequestIds.value,
@@ -4267,7 +4316,7 @@ watch(searchText, (value) => {
 watch(
   selectedRequest,
   (request) => {
-    if (!ready.value || !isTauri() || !request) return;
+    if (!ready.value || !isTauri() || !request || backupBusy.value) return;
     const location = findRequestLocation(request.id);
     if (location) Object.assign(location.request, requestSummary(request));
     saveState.value = "dirty";
@@ -4633,7 +4682,7 @@ onBeforeUnmount(() => {
     <div v-if="noticeMessage" class="app-notice" :class="{ 'with-update': updateNoticeVisible }"><AlertTriangle :size="16" /><span>{{ noticeMessage }}</span></div>
 
     <main v-if="debugProxyMounted" v-show="debugProxyWorkspace" class="debug-proxy-workspace" aria-label="抓包代理" :inert="backupBusy">
-      <DebugProxy v-model:sidebar-width="workspace.appearance.sidebarWidth" v-model:traffic-width="workspace.appearance.trafficWidth" v-model:editor-height="workspace.appearance.requestEditorHeight" :desktop="isTauri()" :visible="debugProxyWorkspace" :theme="workspace.appearance.mode" :importing-capture="captureImporting" @import-capture="importCaptureRequest" @create-request-from-url="setDebugProxyWorkspace(false); createTemporaryRequestFromUrl($event)" @open-url="openResponseUrl" />
+      <DebugProxy ref="debugProxyRef" v-model:sidebar-width="workspace.appearance.sidebarWidth" v-model:traffic-width="workspace.appearance.trafficWidth" v-model:editor-height="workspace.appearance.requestEditorHeight" :desktop="isTauri()" :visible="debugProxyWorkspace" :theme="workspace.appearance.mode" :importing-capture="captureImporting" @import-capture="importCaptureRequest" @create-request-from-url="setDebugProxyWorkspace(false); createTemporaryRequestFromUrl($event)" @open-url="openResponseUrl" />
     </main>
     <div v-show="!debugProxyWorkspace" class="workspace-layout workspace-split" :inert="backupBusy" :style="{ '--sidebar-width': `${workspace.appearance.sidebarWidth || 252}px` }">
       <aside id="request-sidebar" class="sidebar" :class="{ 'sidebar-compact': sidebarCompact, 'sidebar-hide-counts': sidebarHideCounts }">
@@ -5488,6 +5537,15 @@ onBeforeUnmount(() => {
               </section>
 
             </div>
+          </div>
+          <div v-if="isTauri()" class="setting-section" :class="{ collapsed: collapsedSettings.github }">
+            <div class="setting-title">
+              <button class="setting-title-toggle" :disabled="backupBusy" :aria-expanded="!collapsedSettings.github" @click="collapsedSettings.github = !collapsedSettings.github">
+                <ChevronRight v-if="collapsedSettings.github" :size="16" /><ChevronDown v-else :size="16" />
+                <div><h3>GitHub 同步</h3><p>通过私有仓库在多台设备间手动同步工作区</p></div>
+              </button>
+            </div>
+            <GitHubSync v-if="!collapsedSettings.github" v-model:busy="backupBusy" :prepare="flushWorkspaceChanges" :refresh="refreshSyncedWorkspace" />
           </div>
           <div class="setting-section" :class="{ collapsed: collapsedSettings.backups }">
             <div class="setting-title"><button class="setting-title-toggle" :disabled="backupBusy" @click="collapsedSettings.backups = !collapsedSettings.backups"><ChevronRight v-if="collapsedSettings.backups" :size="16" /><ChevronDown v-else :size="16" /><div><h3>数据与备份</h3><p>创建工作区快照或迁移全部数据</p></div></button></div>

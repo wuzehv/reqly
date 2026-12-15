@@ -18,6 +18,7 @@ mod debug_proxy_server;
 mod debug_proxy_trust;
 mod mcp;
 mod storage;
+mod sync;
 mod system_proxy;
 
 static COOKIE_JAR_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
@@ -744,6 +745,8 @@ pub fn run() {
             clear_request_history,
             delete_request_history_entry,
             backup::workspace_backup,
+            sync::github_sync,
+            sync::github_sync_credentials,
             backup::take_restored_session,
             debug_proxy::load_debug_proxy,
             debug_proxy::load_debug_proxy_capture,
