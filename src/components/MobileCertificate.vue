@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { RefreshCw, Smartphone, TabletSmartphone } from "@lucide/vue";
 import { QrcodeSvg } from "qrcode.vue";
 import ListenerAddressList from "./ListenerAddressList.vue";
+import AppSelect from "./AppSelect.vue";
 
 const props = defineProps({
   certificate: { type: Object, required: true },
@@ -42,9 +43,7 @@ const downloadUrl = computed(() => {
           role="img" aria-label="Reqly 根证书下载二维码" />
     <label v-if="certificate.addresses.length > 1" class="certificate-address">
       电脑地址
-      <select v-model="address">
-        <option v-for="item in certificate.addresses" :key="item" :value="item">{{ item }}</option>
-      </select>
+      <AppSelect v-model="address" label="电脑地址" :options="certificate.addresses" />
     </label>
     <ListenerAddressList :addresses="[downloadUrl]" @error="$emit('error', $event)" />
     <div class="certificate-instructions">
@@ -66,7 +65,7 @@ const downloadUrl = computed(() => {
 .mobile-certificate > p { text-align: center; }
 .certificate-qr { justify-self: center; max-width: 100%; height: auto; border-radius: 6px; background: white; }
 .certificate-address { display: flex; align-items: center; gap: 10px; }
-.certificate-address select { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--text); }
+.certificate-address :deep(.app-select) { flex: 1; height: 30px; }
 .certificate-instructions { display: grid; gap: 8px; border-top: 1px solid var(--line-soft); padding-top: 12px; }
 .legacy-certificate { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel-soft); }
 .legacy-certificate .dialog-button { flex-shrink: 0; }

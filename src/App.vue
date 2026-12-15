@@ -10,6 +10,7 @@ import RequestPane from "./components/RequestPane.vue";
 import RequestWorkbench from "./components/RequestWorkbench.vue";
 import RequestFields from "./components/RequestFields.vue";
 import AppSwitch from "./components/AppSwitch.vue";
+import AppSelect from "./components/AppSelect.vue";
 import ListenerAddressList from "./components/ListenerAddressList.vue";
 import ListenerAddressToggle from "./components/ListenerAddressToggle.vue";
 import RequestBodyEditor from "./components/RequestBodyEditor.vue";
@@ -912,6 +913,12 @@ const settingsEnvironment = computed(() =>
     || activeEnvironment.value,
 );
 const settingsEnvironmentVariables = computed(() => settingsEnvironment.value?.variables || []);
+const environmentOptions = computed(() => workspace.environments.map(env => ({
+  value: env.id,
+  label: env.name,
+  backgroundColor: env.color,
+  color: environmentTextColor(env.color),
+})));
 
 function environmentTextColor(color) {
   const match = /^#([0-9a-f]{6})$/i.exec(color || "");
@@ -4929,18 +4936,18 @@ onBeforeUnmount(() => {
           <div class="profile-binding-bar">
             <label>
               <span>引用模板</span>
-              <select v-model="scriptCollection.preScriptProfileId">
-                <option value="">不使用 Pre Script</option>
-                <option v-for="profile in workspace.preScriptProfiles" :key="profile.id" :value="profile.id">{{ profile.name }}</option>
-              </select>
+              <AppSelect v-model="scriptCollection.preScriptProfileId" label="引用模板" :options="[
+                { value: '', label: '不使用 Pre Script' },
+                ...workspace.preScriptProfiles.map(profile => ({ value: profile.id, label: profile.name })),
+              ]" />
             </label>
             <label class="cookie-policy-field">
               <span>Cookie 范围</span>
-              <select v-model="scriptCollection.cookiePolicy">
-                <option value="environment">继承当前环境</option>
-                <option value="isolated">分组独立</option>
-                <option value="disabled">禁用 Cookie</option>
-              </select>
+              <AppSelect v-model="scriptCollection.cookiePolicy" label="Cookie 范围" :options="[
+                { value: 'environment', label: '继承当前环境' },
+                { value: 'isolated', label: '分组独立' },
+                { value: 'disabled', label: '禁用 Cookie' },
+              ]" />
             </label>
             <button class="dialog-button danger-outline" :disabled="scriptCollection.cookiePolicy === 'disabled'" @click="clearCollectionCookies(scriptCollection)"><Trash2 :size="14" />清空当前 Cookie</button>
             <button class="dialog-button profile-create-button" @click="openPreScriptTemplateManager"><Code2 :size="14" />管理模板</button>
@@ -4952,7 +4959,8 @@ onBeforeUnmount(() => {
             <div class="replacement-list-head placeholder-list-head"><span>模板占位符</span><span>值来源</span><span>环境变量或固定值</span></div>
             <div v-for="name in activePreScriptPlaceholders" :key="name" class="replacement-row placeholder-row">
               <code v-text="`{{${name}}}`"></code>
-              <select v-model="ensurePreScriptPlaceholder(scriptCollection, name).sourceType"><option value="variable">环境变量</option><option value="literal">固定值</option></select>
+              <AppSelect v-model="ensurePreScriptPlaceholder(scriptCollection, name).sourceType" :label="`${name} 值来源`"
+                :options="[{ value: 'variable', label: '环境变量' }, { value: 'literal', label: '固定值' }]" />
               <div v-if="ensurePreScriptPlaceholder(scriptCollection, name).sourceType === 'variable'" class="placeholder-variable-combobox">
                 <input
                   :value="placeholderVariableSearch[placeholderSearchKey(scriptCollection, name)] ?? ensurePreScriptPlaceholder(scriptCollection, name).source"
@@ -5066,11 +5074,11 @@ onBeforeUnmount(() => {
             <div v-if="displayedRequestTab === 'headers'" class="request-cookie-policy">
               <label>
                 <span>Cookie</span>
-                <select v-model="editorRequest.cookieMode">
-                  <option value="inherit">继承分组策略</option>
-                  <option value="disabled">当前请求禁用</option>
-                  <option value="manual">仅使用手动 Cookie</option>
-                </select>
+                <AppSelect v-model="editorRequest.cookieMode" label="请求 Cookie" :options="[
+                  { value: 'inherit', label: '继承分组策略' },
+                  { value: 'disabled', label: '当前请求禁用' },
+                  { value: 'manual', label: '仅使用手动 Cookie' },
+                ]" />
               </label>
               <span>{{ cookieModeDescription(editorRequest, editorRequestGroup) }}</span>
             </div>
@@ -5469,9 +5477,7 @@ onBeforeUnmount(() => {
             <div class="setting-title"><button class="setting-title-toggle" @click="collapsedSettings.variables = !collapsedSettings.variables"><ChevronRight v-if="collapsedSettings.variables" :size="16" /><ChevronDown v-else :size="16" /><div><h3>环境变量</h3><p>公开变量可由 MCP 读取，隐私变量仅在 Reqly 内使用</p></div></button></div>
             <div v-if="!collapsedSettings.variables" class="variable-tree">
               <div class="environment-manager">
-                <select v-model="settingsEnvironmentId" title="查看环境变量">
-                  <option v-for="environment in workspace.environments" :key="environment.id" :value="environment.id">{{ environment.name }}</option>
-                </select>
+                <AppSelect v-model="settingsEnvironmentId" label="查看环境变量" title="查看环境变量" :options="environmentOptions" />
                 <input v-if="settingsEnvironment" v-model="settingsEnvironment.name" aria-label="环境名称" :disabled="settingsEnvironment.isDefault" />
                 <label v-if="settingsEnvironment" class="environment-color-picker" :class="{ disabled: settingsEnvironment.isDefault }" :title="settingsEnvironment.isDefault ? 'Default 背景固定为白色' : '下拉菜单背景颜色'">
                   <input v-model="settingsEnvironment.color" type="color" aria-label="下拉菜单背景颜色" :disabled="settingsEnvironment.isDefault" />

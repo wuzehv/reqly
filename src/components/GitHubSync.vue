@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowDown, ArrowUp, Check, CircleAlert, ExternalLink, Eye, GitMerge, KeyRound, Laptop, Plug, RefreshCw, ShieldCheck, Trash2, X } from "@lucide/vue";
 import AppSwitch from "./AppSwitch.vue";
+import AppSelect from "./AppSelect.vue";
 
 const props = defineProps({
   busy: Boolean,
@@ -198,11 +199,11 @@ async function run(action) {
             {{ describe(item) }}
           </span>
           <span :title="item.path">{{ kinds[item.path.split('/')[1]] }} · {{ item.name || "未命名" }}</span>
-          <select v-if="item.direction === 'conflict'" v-model="choices[item.path]" :aria-label="`处理冲突 ${item.name}`" :disabled="busy">
-            <option :value="undefined" disabled>选择保留版本</option>
-            <option value="local">{{ item.localDeleted ? "按本地删除" : "保留本地" }}</option>
-            <option value="remote">{{ item.remoteDeleted ? "按远端删除" : `保留远端 · ${item.remoteName}` }}</option>
-          </select>
+          <AppSelect v-if="item.direction === 'conflict'" v-model="choices[item.path]" :label="`处理冲突 ${item.name}`"
+            placeholder="选择保留版本" :disabled="busy" :options="[
+              { value: 'local', label: item.localDeleted ? '按本地删除' : '保留本地' },
+              { value: 'remote', label: item.remoteDeleted ? '按远端删除' : `保留远端 · ${item.remoteName}` },
+            ]" />
         </div>
       </div>
       <div class="sync-actions">
@@ -235,8 +236,8 @@ async function run(action) {
 .sync-preview { border-top: 1px solid var(--line); padding-top: 12px; }
 .sync-list { max-height: 260px; overflow: auto; }
 .sync-item { display: flex; align-items: center; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line-soft); }
-.sync-item span:first-child, .github-sync p[role] { display: flex; align-items: center; gap: 5px; color: var(--status-success); }
-.sync-item span:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.sync-item select { max-width: 44%; padding: 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--text); }
+.sync-item > span:first-child, .github-sync p[role] { display: flex; align-items: center; gap: 5px; color: var(--status-success); }
+.sync-item > span:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sync-item :deep(.app-select) { max-width: 44%; height: 28px; }
 .sync-item span.warning, .github-sync p[role="alert"] { color: var(--red); }
 </style>

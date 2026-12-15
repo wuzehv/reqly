@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from "vue";
 import { Braces, Code2, List, ListTree } from "@lucide/vue";
+import AppSelect from "./AppSelect.vue";
 import ResponseCodeViewer from "./ResponseCodeViewer.vue";
 import RequestFields from "./RequestFields.vue";
 import RequestBodyEditor from "./RequestBodyEditor.vue";
@@ -19,6 +20,8 @@ const props = defineProps({
 });
 defineEmits(["update:method", "update:url", "update:tab", "send"]);
 const methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+const methodOptions = computed(() => (methods.includes(props.method) ? methods : [...methods, props.method])
+  .map(method => ({ value: method, label: method, class: `method-${method.toLowerCase()}` })));
 const tabs = [
   { id: "params", label: "参数", icon: ListTree },
   { id: "headers", label: "请求头", icon: List },
@@ -44,9 +47,8 @@ const bodyType = computed(() => {
 <template>
   <div class="url-bar" :class="{ 'capture-url-bar': readOnly, 'capture-url-actions': readOnly && $slots.actions }">
     <span v-if="readOnly" class="method-select captured-method" :class="`method-${method.toLowerCase()}`" aria-label="请求方法">{{ method }}</span>
-    <select v-else :value="method" aria-label="请求方法" class="method-select" :class="`method-${method.toLowerCase()}`" @change="$emit('update:method', $event.target.value)">
-      <option v-for="option in methods.includes(method) ? methods : [...methods, method]" :key="option" :class="`method-${option.toLowerCase()}`">{{ option }}</option>
-    </select>
+    <AppSelect v-else :model-value="method" label="请求方法" class="method-select"
+      :options="methodOptions" @update:model-value="$emit('update:method', $event)" />
     <input :value="url" :readonly="readOnly" aria-label="请求地址" class="url-input" placeholder="https://api.example.com/users" @input="$emit('update:url', $event.target.value)" @keydown.enter="!readOnly && $emit('send')" />
     <slot name="actions" />
   </div>

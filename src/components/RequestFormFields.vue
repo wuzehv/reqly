@@ -1,5 +1,6 @@
 <script setup>
 import { Plus, X } from "@lucide/vue";
+import AppSelect from "./AppSelect.vue";
 import ScriptEditor from "./ScriptEditor.vue";
 import { isStructuredJson } from "../services/bodyFormat.js";
 
@@ -24,7 +25,8 @@ defineEmits(["edit-value", "edit-json", "remove", "add"]);
       <span v-if="readOnly"></span>
       <input v-else v-model="item.enabled" type="checkbox" aria-label="启用" />
       <span v-if="multipart && readOnly" class="formdata-type">{{ item.type === 'file' ? 'File' : 'Text' }}</span>
-      <select v-else-if="multipart" v-model="item.type" class="formdata-type" aria-label="字段类型"><option value="text">Text</option><option value="file">File</option></select>
+      <AppSelect v-else-if="multipart" v-model="item.type" class="formdata-type" label="字段类型"
+        :options="[{ value: 'text', label: 'Text' }, { value: 'file', label: 'File' }]" />
       <input :value="item.key" :data-row-key="item.id" :readonly="readOnly" aria-label="字段名" placeholder="字段名" @input="item.key = $event.target.value" />
       <div class="kv-value-editor" :class="[{ json: jsonRow(item) }, valueClass?.(item)]">
         <slot v-if="multipart && item.type === 'file' && $slots.file" name="file" :item="item" />
