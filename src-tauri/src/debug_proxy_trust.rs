@@ -1,11 +1,9 @@
+use ring::digest;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use std::io::Write;
 #[cfg(target_os = "macos")]
 use std::process::Command;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-use {
-    ring::digest,
-    std::io::Write,
-    tokio_rustls::rustls::pki_types::{CertificateDer, pem::PemObject},
-};
+use tokio_rustls::rustls::pki_types::{CertificateDer, pem::PemObject};
 
 #[cfg(target_os = "windows")]
 pub const STORE: Option<&str> = Some("本地计算机 · 受信任的根证书颁发机构");
@@ -14,14 +12,12 @@ pub const STORE: Option<&str> = Some("系统钥匙串");
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub const STORE: Option<&str> = None;
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-fn certificate_der(certificate: &str) -> Result<CertificateDer<'static>, String> {
+pub(crate) fn certificate_der(certificate: &str) -> Result<CertificateDer<'static>, String> {
     CertificateDer::from_pem_slice(certificate.as_bytes())
         .map_err(|error| format!("读取本地根证书失败：{error}"))
 }
 
-#[cfg(target_os = "macos")]
-fn fingerprint(algorithm: &'static digest::Algorithm, der: &[u8]) -> String {
+pub(crate) fn fingerprint(algorithm: &'static digest::Algorithm, der: &[u8]) -> String {
     digest::digest(algorithm, der)
         .as_ref()
         .iter()

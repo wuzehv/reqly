@@ -63,6 +63,17 @@ For environment-specific runs, MCP clients are instructed to call `reqly_list_en
 
 The MCP server is accessible on the local network and does not currently require authentication. Use a trusted network and restrict access with the system firewall. Browser origins other than localhost are rejected. Saved requests run through Reqly's normal execution pipeline, including environment variables, Pre-request scripts, Post-response scripts, retries, and supported body types.
 
+## Mobile root certificate
+
+Start the capture listener, connect the phone and computer to the same local network, then choose **抓包 → 手机扫码**. Select the computer's address on that network if multiple addresses are listed. The QR code and copyable URL use the active listener port. The dialog also shows the SHA-256 fingerprint of the public root certificate.
+
+- **iPhone and iPad** — Select **iOS / iPadOS** before scanning. Open the `.mobileconfig` link in Safari. Install the Reqly profile under **Settings → Profile Downloaded**. Then open **Settings → General → About → Certificate Trust Settings** and enable trust for **Reqly Local Debug CA**.
+- **Android** — Select **Android** before scanning. Download `reqly-ca.crt`, search for **Install a certificate** in Settings, and choose **CA certificate** to install the file.
+
+The download contains the current listener's public CA certificate. Its private key stays on the computer.
+
+If a legacy CA has no organization name, choose **更新根证书** in the QR dialog. Windows and macOS prompt for authorization to install the replacement. Reqly then restarts the listener on the same port and refreshes the QR code. Scan the new code and install the certificate on each mobile device. If authorization is canceled, the old CA and running listener remain active.
+
 ## Local Storage
 
 The desktop application stores data in `reqly.db`, an embedded SQLite database in the Tauri application data directory. On the first upgraded launch, an existing `workspace.json` is imported in a transaction and copied to `workspace.pre-sqlite-backup.json`; the original JSON file is not deleted.

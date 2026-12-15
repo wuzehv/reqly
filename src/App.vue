@@ -3295,6 +3295,7 @@ async function removeEnvironment() {
   });
   if (!confirmed) return;
   const index = workspace.environments.findIndex((item) => item.id === environment.id);
+  if (index < 0) return;
   workspace.environments.splice(index, 1);
   settingsEnvironmentId.value = workspace.environments[Math.min(index, workspace.environments.length - 1)].id;
   if (workspace.activeEnvironmentId === environment.id) {
@@ -5401,7 +5402,7 @@ onBeforeUnmount(() => {
       </section>
     </div>
 
-    <div v-if="settingsOpen" class="modal-backdrop" @click="closeSettingsFromBackdrop">
+    <div v-if="settingsOpen" class="modal-backdrop" :inert="confirmDialog.open" @click="closeSettingsFromBackdrop">
       <div class="settings-resizer" title="拖动调整设置面板宽度" @pointerdown="startSettingsResize"></div>
       <section class="settings-panel" :style="{ width: `${workspace.appearance.settingsWidth || 520}px` }">
         <header><div><span class="eyebrow">WORKSPACE</span><h2>设置</h2></div><button class="dialog-button danger-outline" :disabled="backupBusy" @click="settingsOpen = false"><X :size="14" />关闭</button></header>
@@ -5596,9 +5597,9 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="confirmDialog.open" class="confirm-backdrop" @click.self="resolveConfirm(false)">
-      <form class="confirm-dialog" @submit.prevent="resolveConfirm(true)">
+      <form class="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message" @submit.prevent="resolveConfirm(true)">
         <div class="confirm-icon"><AlertTriangle :size="20" /></div>
-        <div class="confirm-copy"><h3>{{ confirmDialog.title }}</h3><p>{{ confirmDialog.message }}</p></div>
+        <div class="confirm-copy"><h3 id="confirm-title">{{ confirmDialog.title }}</h3><p id="confirm-message">{{ confirmDialog.message }}</p></div>
         <div class="confirm-actions">
           <button type="button" class="dialog-button" @click="resolveConfirm(false)"><X v-if="confirmDialog.destructive" :size="14" /><CopyPlus v-else :size="14" />{{ confirmDialog.cancelLabel }}</button>
           <button type="submit" :class="confirmDialog.destructive ? 'dialog-button danger-confirm' : 'primary-button'"><Check :size="14" />{{ confirmDialog.confirmLabel }}</button>

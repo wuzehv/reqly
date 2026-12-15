@@ -3484,6 +3484,7 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-updater",
  "tempfile",
+ "time",
  "tokio",
  "tokio-rustls",
  "tower-service",

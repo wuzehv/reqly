@@ -43,6 +43,7 @@ fn summary(entry: &Capture) -> Value {
 struct Running {
     profile: Profile,
     port: u16,
+    listener: Arc<TcpListener>,
     routing: Routing,
     decrypt_all: tokio::sync::watch::Sender<bool>,
     system_proxy: Arc<AtomicBool>,
@@ -76,11 +77,30 @@ impl Running {
                 writer.record(capture);
             },
         )?;
+        Ok(Self::spawn(
+            Arc::new(listener),
+            port,
+            profile,
+            certificate,
+            server,
+            decrypt_all,
+        ))
+    }
+
+    fn spawn(
+        listener: Arc<TcpListener>,
+        port: u16,
+        profile: Profile,
+        certificate: Arc<CertificateAuthority>,
+        server: Server,
+        decrypt_all: bool,
+    ) -> Self {
         let routing = server.routing();
         server.decrypt_all.send_replace(decrypt_all);
         let decrypt_all = server.decrypt_all.clone();
-        let task = tokio::spawn(server.serve(listener));
-        Ok(Self {
+        let task = tokio::spawn(server.serve(listener.clone()));
+        Self {
+            listener,
             profile,
             port,
             routing,
@@ -88,7 +108,7 @@ impl Running {
             system_proxy: Arc::new(AtomicBool::new(false)),
             certificate,
             task,
-        })
+        }
     }
 
     fn status(&self) -> Status {
@@ -192,6 +212,91 @@ fn local_certificate(app: &AppHandle) -> Result<CertificateAuthority, String> {
         }
         Err(error) => Err(error.to_string()),
     }
+}
+
+fn prepare_legacy_upgrade(
+    root: &Path,
+) -> Result<(Arc<CertificateAuthority>, tempfile::NamedTempFile), String> {
+    let path = root.join("debug-proxy-ca.json");
+    let previous = read_local_certificate(&path)?.ok_or("找不到当前根证书")?;
+    if !previous.missing_organization()? {
+        return Err("当前根证书已包含组织名称，无需更新".into());
+    }
+    let next = CertificateAuthority::generate()?;
+    let mut file = tempfile::NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut file, &next).map_err(|e| e.to_string())?;
+    file.as_file().sync_all().map_err(|e| e.to_string())?;
+    Ok((Arc::new(next), file))
+}
+
+fn install_replacement(
+    root: &Path,
+    next: &CertificateAuthority,
+    file: tempfile::NamedTempFile,
+    install: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    install(&next.certificate)?;
+    file.persist(root.join("debug-proxy-ca.json"))
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn upgrade_debug_proxy_certificate(
+    app: AppHandle,
+    manager: State<'_, Manager>,
+    profile_id: Option<String>,
+) -> Result<Status, String> {
+    backup::ensure_no_pending_restore()?;
+    let mut running = manager.running.lock().await;
+    let root = storage::app_data_dir(&app)?;
+    let (next, file) = prepare_legacy_upgrade(&root)?;
+    // Keep the bound socket while the old server handles traffic during OS authorization.
+    let (listener, port, profile, routes, decrypt_all, system_proxy) = match running.as_ref() {
+        Some(active) if !active.task.is_finished() => (
+            active.listener.clone(),
+            active.port,
+            active.profile.clone(),
+            Routes::parse(&active.profile, active.port)?,
+            *active.decrypt_all.borrow(),
+            active.system_proxy.load(Ordering::Relaxed),
+        ),
+        _ => {
+            let (port, profile, routes) = saved_profile(&app, profile_id.as_deref())?;
+            (
+                Arc::new(bind_proxy_port(port).await?),
+                port,
+                profile,
+                routes,
+                storage::load_decrypt_all(&app)?,
+                false,
+            )
+        }
+    };
+    let writer = manager.writer(&app);
+    let server = Server::new(profile.clone(), routes, next.clone(), move |capture| {
+        writer.record(capture)
+    })?;
+    let candidate = next.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        install_replacement(&root, &candidate, file, |pem| {
+            if debug_proxy_trust::STORE.is_some() {
+                debug_proxy_trust::install(pem)?;
+            }
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    if let Some(previous) = running.take() {
+        previous.stop().await;
+    }
+    let active = Running::spawn(listener, port, profile, next, server, decrypt_all);
+    active.system_proxy.store(system_proxy, Ordering::Relaxed);
+    let status = active.status();
+    *running = Some(active);
+    *manager.startup_error.lock().await = None;
+    Ok(status)
 }
 
 #[tauri::command]
@@ -430,20 +535,10 @@ pub(crate) async fn start_default(
     result
 }
 
-async fn start_saved_profile(
+fn saved_profile(
     app: &AppHandle,
-    manager: &Manager,
     profile_id: Option<&str>,
-) -> Result<Option<Status>, String> {
-    backup::ensure_no_pending_restore()?;
-    let mut running = manager.running.lock().await;
-    if profile_id.is_none()
-        && running
-            .as_ref()
-            .is_some_and(|active| !active.task.is_finished())
-    {
-        return Ok(running.as_ref().map(Running::status));
-    }
+) -> Result<(u16, Profile, Routes), String> {
     let (port, profiles) = storage::load_debug_proxy_settings(app)?;
     let profiles = read_profiles(profiles)?;
     let (profile, routes) = if let Some(id) = profile_id {
@@ -463,6 +558,24 @@ async fn start_saved_profile(
             })
             .unwrap_or_else(|| (Profile::direct(), Routes::default()))
     };
+    Ok((port, profile, routes))
+}
+
+async fn start_saved_profile(
+    app: &AppHandle,
+    manager: &Manager,
+    profile_id: Option<&str>,
+) -> Result<Option<Status>, String> {
+    backup::ensure_no_pending_restore()?;
+    let mut running = manager.running.lock().await;
+    if profile_id.is_none()
+        && running
+            .as_ref()
+            .is_some_and(|active| !active.task.is_finished())
+    {
+        return Ok(running.as_ref().map(Running::status));
+    }
+    let (port, profile, routes) = saved_profile(app, profile_id)?;
     if let Some(active) = running
         .as_mut()
         .filter(|active| active.port == port && !active.task.is_finished())
@@ -547,16 +660,49 @@ pub async fn stop_debug_proxy(manager: State<'_, Manager>) -> Result<(), String>
 }
 
 #[tauri::command]
+pub async fn get_debug_proxy_mobile_certificate(
+    manager: State<'_, Manager>,
+) -> Result<Value, String> {
+    let (port, certificate) = {
+        let running = manager.running.lock().await;
+        let active = running
+            .as_ref()
+            .filter(|active| !active.task.is_finished())
+            .ok_or("请先启动抓包监听")?;
+        (active.port, active.certificate.clone())
+    };
+    let der = debug_proxy_trust::certificate_der(&certificate.certificate)?;
+    let fingerprint = debug_proxy_trust::fingerprint(&ring::digest::SHA256, der.as_ref());
+    let mut ips: Vec<_> = crate::listener_ipv4_addresses()?
+        .into_iter()
+        .filter(Ipv4Addr::is_private)
+        .collect();
+    ips.sort_by_key(|ip| !ip.octets().starts_with(&[192, 168]));
+    let addresses: Vec<_> = ips
+        .into_iter()
+        .map(|ip| format!("http://{ip}:{port}"))
+        .collect();
+    Ok(json!({
+        "addresses": addresses,
+        "path": crate::debug_proxy_server::CA_DOWNLOAD_PATH,
+        "applePath": crate::debug_proxy_server::APPLE_PROFILE_PATH,
+        "legacy": certificate.missing_organization()?,
+        "fingerprint": fingerprint,
+    }))
+}
+
+#[tauri::command]
 pub async fn get_debug_proxy_certificate_status(app: AppHandle) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut installed = false;
-        if debug_proxy_trust::STORE.is_some() {
-            let path = storage::app_data_dir(&app)?.join("debug-proxy-ca.json");
-            if let Some(certificate) = read_local_certificate(&path)? {
-                installed = debug_proxy_trust::installed(&certificate.certificate)?;
-            }
-        }
-        Ok(json!({ "installed": installed, "store": debug_proxy_trust::STORE }))
+        let path = storage::app_data_dir(&app)?.join("debug-proxy-ca.json");
+        let (installed, legacy) = match read_local_certificate(&path)? {
+            Some(ca) => (
+                debug_proxy_trust::installed(&ca.certificate)?,
+                ca.missing_organization()?,
+            ),
+            None => (false, false),
+        };
+        Ok(json!({ "installed": installed, "legacy": legacy, "store": debug_proxy_trust::STORE }))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -568,7 +714,7 @@ pub async fn install_debug_proxy_certificate(app: AppHandle) -> Result<Value, St
         let store = debug_proxy_trust::STORE.ok_or("此系统暂不支持从 Reqly 安装根证书")?;
         let certificate = local_certificate(&app)?;
         debug_proxy_trust::install(&certificate.certificate)?;
-        Ok(json!({ "installed": true, "store": store }))
+        Ok(json!({ "installed": true, "legacy": certificate.missing_organization()?, "store": store }))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -583,4 +729,106 @@ pub async fn clear_debug_proxy_captures(
     captures.clear();
     app.emit("debug-proxy-captures", json!({"cleared":true}))
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rcgen::{CertificateParams, DnType, KeyPair};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn download_root(port: u16) -> Vec<u8> {
+        let mut stream = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        stream
+            .write_all(
+                format!(
+                    "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n",
+                    crate::debug_proxy_server::CA_DOWNLOAD_PATH
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut bytes = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            stream.read_to_end(&mut bytes),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let offset = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        bytes.split_off(offset)
+    }
+
+    #[tokio::test]
+    async fn upgrading_legacy_root_preserves_listener_on_cancel_and_serves_new_ca_on_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("debug-proxy-ca.json");
+        let mut params = CertificateParams::default();
+        params
+            .distinguished_name
+            .push(DnType::CommonName, "Reqly Local Debug CA");
+        let key = KeyPair::generate().unwrap();
+        let old = params.self_signed(&key).unwrap().pem();
+        fs::write(
+            &path,
+            json!({"certificate":old, "private_key":key.serialize_pem()}).to_string(),
+        )
+        .unwrap();
+        let listener = Arc::new(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
+        let port = listener.local_addr().unwrap().port();
+        let start = |ca: Arc<CertificateAuthority>| {
+            let server =
+                Server::new(Profile::direct(), Routes::default(), ca.clone(), |_| {}).unwrap();
+            Running::spawn(listener.clone(), port, Profile::direct(), ca, server, true)
+        };
+        let active = start(Arc::new(read_local_certificate(&path).unwrap().unwrap()));
+        let (candidate, staged) = prepare_legacy_upgrade(dir.path()).unwrap();
+        assert!(
+            install_replacement(dir.path(), &candidate, staged, |_| Err("cancelled".into()))
+                .is_err()
+        );
+        assert_eq!(
+            read_local_certificate(&path).unwrap().unwrap().certificate,
+            old
+        );
+        assert_eq!(
+            download_root(port).await,
+            debug_proxy_trust::certificate_der(&old).unwrap().as_ref()
+        );
+        let (candidate, staged) = prepare_legacy_upgrade(dir.path()).unwrap();
+        install_replacement(dir.path(), &candidate, staged, |pem| {
+            assert_ne!(pem, old);
+            assert_eq!(
+                read_local_certificate(&path).unwrap().unwrap().certificate,
+                old
+            );
+            Ok(())
+        })
+        .unwrap();
+        active.stop().await;
+        let replacement = start(candidate.clone());
+        assert_eq!(
+            download_root(port).await,
+            debug_proxy_trust::certificate_der(&candidate.certificate)
+                .unwrap()
+                .as_ref()
+        );
+        replacement.stop().await;
+        let ca = read_local_certificate(&path).unwrap().unwrap();
+        assert_ne!(ca.certificate, old);
+        let params = CertificateParams::from_ca_cert_pem(&ca.certificate).unwrap();
+        assert_eq!(
+            params.distinguished_name.get(&DnType::OrganizationName),
+            Some(&rcgen::DnValue::Utf8String("Reqly".into()))
+        );
+        assert!(prepare_legacy_upgrade(dir.path()).is_err());
+        assert_eq!(
+            read_local_certificate(&path).unwrap().unwrap().certificate,
+            ca.certificate
+        );
+    }
 }

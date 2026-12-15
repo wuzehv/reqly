@@ -258,8 +258,7 @@ async fn complete_mcp_request(
     manager.complete_request(call_id, result, error).await
 }
 
-#[tauri::command]
-fn get_listener_addresses(port: u16) -> Result<Vec<String>, String> {
+fn listener_ipv4_addresses() -> Result<BTreeSet<std::net::Ipv4Addr>, String> {
     let mut addresses = BTreeSet::new();
     for interface in if_addrs::get_if_addrs().map_err(|error| error.to_string())? {
         let ip = interface.ip();
@@ -267,10 +266,17 @@ fn get_listener_addresses(port: u16) -> Result<Vec<String>, String> {
             continue;
         }
         if let IpAddr::V4(address) = ip {
-            addresses.insert(format!("http://{address}:{port}"));
+            addresses.insert(address);
         }
     }
-    Ok(addresses.into_iter().collect())
+    Ok(addresses)
+}
+
+#[tauri::command]
+fn get_listener_addresses(port: u16) -> Result<Vec<String>, String> {
+    Ok(listener_ipv4_addresses()?.into_iter()
+        .map(|address| format!("http://{address}:{port}"))
+        .collect())
 }
 
 #[tauri::command]
@@ -759,6 +765,8 @@ pub fn run() {
             debug_proxy::set_debug_proxy_decryption,
             debug_proxy::get_debug_proxy_system_state,
             debug_proxy::get_debug_proxy_certificate_status,
+            debug_proxy::get_debug_proxy_mobile_certificate,
+            debug_proxy::upgrade_debug_proxy_certificate,
             debug_proxy::install_debug_proxy_certificate,
             debug_proxy::clear_debug_proxy_captures,
             send_request,

@@ -525,7 +525,7 @@ input[type="checkbox"] { width: 13px; height: 13px; margin: 0 0 0 5px; accent-co
 .batch-runner > footer .primary-button { min-width: 104px; }
 .batch-runner > footer .primary-button:disabled { opacity: .5; cursor: default; }
 .batch-stop-hint { margin-right: auto; color: #7a858d; font-size: 11px; }
-.confirm-backdrop { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 20px; background: rgba(47, 58, 66, .34); backdrop-filter: blur(2px); }
+.confirm-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 20px; background: rgba(47, 58, 66, .34); backdrop-filter: blur(2px); }
 .curl-import-backdrop { position: fixed; inset: 0; z-index: 65; display: grid; place-items: center; padding: 20px; background: rgba(47, 58, 66, .38); backdrop-filter: blur(2px); }
 .curl-import-dialog { width: min(660px, calc(100vw - 40px)); max-height: calc(100vh - 40px); display: grid; grid-template-rows: 56px minmax(0, 1fr) 56px; overflow: hidden; border: 1px solid #aeb9bf; border-radius: 7px; background: #f4f6f6; box-shadow: 0 20px 60px rgba(42, 52, 59, .3); }
 .curl-import-dialog > header { display: flex; align-items: center; justify-content: space-between; padding: 0 14px 0 16px; border-bottom: 1px solid var(--line); }

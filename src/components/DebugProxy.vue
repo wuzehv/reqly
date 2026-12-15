@@ -2,11 +2,12 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { message } from "@tauri-apps/plugin-dialog";
-import { ArrowLeftRight, ArrowUpRight, Check, FileInput, Funnel, Link2, List, MonitorCog, Network, Pencil, Play, Plus, Settings2, ShieldCheck, ShieldPlus, Square, Trash2, X } from "@lucide/vue";
+import { confirm, message } from "@tauri-apps/plugin-dialog";
+import { ArrowLeftRight, ArrowUpRight, Check, FileInput, Funnel, Link2, List, MonitorCog, Network, Pencil, Play, Plus, QrCode, RefreshCw, Settings2, ShieldCheck, ShieldPlus, Square, Trash2, X } from "@lucide/vue";
 import SidebarResizer from "./SidebarResizer.vue";
 import AppSwitch from "./AppSwitch.vue";
 import ListenerAddressList from "./ListenerAddressList.vue";
+import MobileCertificate from "./MobileCertificate.vue";
 import RequestWorkbench from "./RequestWorkbench.vue";
 import RequestPane from "./RequestPane.vue";
 import RequestDuration from "./RequestDuration.vue";
@@ -46,24 +47,28 @@ const port = ref(null);
 const savedPort = ref(null);
 const listenerAddresses = ref([]);
 const addressDialog = ref(null);
-const loadingAddresses = ref(false);
+const mobileCertificate = ref(null);
+const loadingAddresses = ref("");
 const addressDismissedByEsc = ref(false);
 watch([() => status.value?.address, () => props.visible], () => addressDialog.value?.close());
 
-async function openAddresses() {
+async function openAddresses(mode) {
   const address = status.value?.address;
   if (!address || !props.visible || !addressDialog.value || addressDialog.value.open || loadingAddresses.value) return;
-  loadingAddresses.value = true;
+  loadingAddresses.value = mode;
   try {
-    listenerAddresses.value = [];
-    const addresses = await invoke("get_listener_addresses", { port: Number(new URL(address).port || 80) });
-    listenerAddresses.value = addresses;
+    if (mode === "certificate") {
+      mobileCertificate.value = await invoke("get_debug_proxy_mobile_certificate");
+    } else {
+      mobileCertificate.value = null;
+      listenerAddresses.value = await invoke("get_listener_addresses", { port: Number(new URL(address).port || 80) });
+    }
     await nextTick();
     if (props.visible && status.value?.address === address) addressDialog.value?.showModal();
   } catch (error) {
     showError(error);
   } finally {
-    loadingAddresses.value = false;
+    loadingAddresses.value = "";
   }
 }
 const configProfileId = ref("");
@@ -434,6 +439,38 @@ function installCertificate() {
   });
 }
 
+function upgradeCertificate() {
+  return perform(async () => {
+    const fromMobile = !!mobileCertificate.value;
+    const canInstall = !!certificateStatus.value?.store;
+    const agreed = await confirm(
+      [
+        canInstall ? "Reqly 会生成新根证书并安装到当前系统，请在系统提示时授权。" : "当前系统需手动安装更新后的根证书。",
+        "更新会替换证书和密钥，自动启动或重启监听并刷新二维码。手机需要重新扫码安装。",
+      ].join("\n\n"),
+      { title: "更新 Reqly 根证书", kind: "warning", okLabel: canInstall ? "更新并安装" : "更新根证书", cancelLabel: "取消" },
+    );
+    if (!agreed) return;
+    await profileWrites;
+    const profileId = savedProfiles.find(item => item.id === configProfileId.value)?.id ?? null;
+    const next = await invoke("upgrade_debug_proxy_certificate", { profileId });
+    updateStatus(next);
+    certificateStatus.value = { ...certificateStatus.value, legacy: false, installed: canInstall };
+    await nextTick();
+    if (fromMobile && addressDialog.value?.open) {
+      try {
+        const refreshed = await invoke("get_debug_proxy_mobile_certificate");
+        if (addressDialog.value?.open && mobileCertificate.value) mobileCertificate.value = refreshed;
+      } catch (error) {
+        addressDialog.value?.close();
+        throw error;
+      }
+    } else if (!fromMobile) {
+      await openAddresses("certificate");
+    }
+  });
+}
+
 function clearCaptures() {
   return perform(() => invoke("clear_debug_proxy_captures"));
 }
@@ -469,8 +506,8 @@ function clearCaptures() {
         </span>
         <button v-if="status" type="button" class="icon-button listener-control listener-stop" title="停止监听" aria-label="停止监听" :disabled="busy" @click="perform(stop)"><Square :size="16" fill="currentColor" aria-hidden="true" /></button>
         <button v-else type="button" class="icon-button listener-control listener-start" title="启动监听" aria-label="启动监听" :disabled="busy" @click="perform(async () => updateStatus(await invoke('start_debug_proxy', { profileId: configProfileId || null })))"><Play :size="16" fill="currentColor" aria-hidden="true" /></button>
-        <button type="button" class="dialog-button debug-address-trigger" aria-haspopup="dialog" aria-controls="proxy-address-dialog" :aria-busy="loadingAddresses" :disabled="busy || !status" @click="openAddresses">
-          <span v-if="loadingAddresses" class="spinner" aria-hidden="true"></span>
+        <button type="button" class="dialog-button debug-address-trigger" aria-haspopup="dialog" aria-controls="proxy-address-dialog" :aria-busy="loadingAddresses === 'addresses'" :disabled="busy || !status" @click="openAddresses('addresses')">
+          <span v-if="loadingAddresses === 'addresses'" class="spinner" aria-hidden="true"></span>
           <Link2 v-else :size="14" aria-hidden="true" /><span>查看地址</span>
         </button>
       </div>
@@ -480,10 +517,19 @@ function clearCaptures() {
         </button>
       </div>
       <div class="debug-bar debug-toolbar-group" role="group" aria-label="HTTPS 解包">
+        <button v-if="!status && certificateStatus?.legacy" type="button" class="dialog-button" :disabled="busy" @click="upgradeCertificate">
+          <RefreshCw :size="14" aria-hidden="true" />更新根证书
+        </button>
         <button v-if="certificateStatus?.store !== null" type="button" class="dialog-button" :disabled="busy || certificateStatus?.installed" :title="certificateStatus?.store" @click="installCertificate">
           <ShieldCheck v-if="certificateStatus?.installed" :size="14" aria-hidden="true" />
           <ShieldPlus v-else :size="14" aria-hidden="true" />
           {{ certificateStatus?.installed ? "根证书已安装" : "安装根证书" }}
+        </button>
+        <button type="button" class="dialog-button debug-address-trigger" aria-haspopup="dialog" aria-controls="proxy-address-dialog"
+          :aria-busy="loadingAddresses === 'certificate'" :disabled="busy || !status"
+          :title="status ? '手机扫码安装根证书' : '请先启动监听'" @click="openAddresses('certificate')">
+          <span v-if="loadingAddresses === 'certificate'" class="spinner" aria-hidden="true"></span>
+          <QrCode v-else :size="14" aria-hidden="true" />手机扫码
         </button>
         <AppSwitch :model-value="decryptAll" :disabled="busy" label="解包全部 HTTPS"
           title="切换后立即生效。关闭时仅解包规则匹配的域名，受影响的连接需重新建立。" @update:model-value="setDecryption" />
@@ -495,12 +541,13 @@ function clearCaptures() {
         </div>
       </nav>
     </header>
-    <dialog id="proxy-address-dialog" ref="addressDialog" class="debug-address-dialog" aria-labelledby="proxy-address-title" @cancel="addressDismissedByEsc = true">
+    <dialog id="proxy-address-dialog" ref="addressDialog" class="debug-address-dialog" aria-labelledby="proxy-address-title" @cancel="addressDismissedByEsc = true" @close="mobileCertificate = null">
       <header>
-        <h3 id="proxy-address-title">代理地址</h3>
+        <h3 id="proxy-address-title">{{ mobileCertificate ? "手机安装根证书" : "代理地址" }}</h3>
         <button type="button" class="dialog-button danger-outline" autofocus @click="addressDialog.close()"><X :size="14" aria-hidden="true" /><span>关闭</span></button>
       </header>
-      <ListenerAddressList v-if="listenerAddresses.length" :addresses="listenerAddresses" @error="showError" />
+      <MobileCertificate v-if="mobileCertificate" :certificate="mobileCertificate" :busy="busy" @upgrade="upgradeCertificate" @error="showError" />
+      <ListenerAddressList v-else-if="listenerAddresses.length" :addresses="listenerAddresses" @error="showError" />
       <p v-else role="status">暂无可用地址</p>
     </dialog>
     <div v-if="ready && activeTab === 'config'" class="debug-flow workspace-split" :style="{ '--sidebar-width': `${sidebarWidth}px` }">

@@ -32,6 +32,7 @@ use std::{
     task::{Context, Poll},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use time::OffsetDateTime;
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Semaphore, watch},
@@ -46,6 +47,8 @@ use url::{Host, Url};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CONNECTIONS: usize = 256;
+pub(crate) const CA_DOWNLOAD_PATH: &str = "/.well-known/reqly/reqly-ca.crt";
+pub(crate) const APPLE_PROFILE_PATH: &str = "/.well-known/reqly/reqly-ca.mobileconfig";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,11 +112,23 @@ pub struct CertificateAuthority {
 }
 
 impl CertificateAuthority {
+    pub fn missing_organization(&self) -> Result<bool, String> {
+        let params =
+            CertificateParams::from_ca_cert_pem(&self.certificate).map_err(string_error)?;
+        Ok(params
+            .distinguished_name
+            .get(&DnType::OrganizationName)
+            .is_none())
+    }
+
     pub fn generate() -> Result<Self, String> {
         let mut params = CertificateParams::default();
         params
             .distinguished_name
             .push(DnType::CommonName, "Reqly Local Debug CA");
+        params
+            .distinguished_name
+            .push(DnType::OrganizationName, "Reqly");
         params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         let key = KeyPair::generate().map_err(string_error)?;
@@ -124,13 +139,24 @@ impl CertificateAuthority {
         })
     }
 
-    fn server_config(&self, host: &str) -> Result<Arc<ServerConfig>, String> {
+    fn server_config(&self, host: &str, now: OffsetDateTime) -> Result<Arc<ServerConfig>, String> {
         let issuer_key = KeyPair::from_pem(&self.private_key).map_err(string_error)?;
         let issuer = CertificateParams::from_ca_cert_pem(&self.certificate)
             .and_then(|params| params.self_signed(&issuer_key))
             .map_err(string_error)?;
         let key = KeyPair::generate().map_err(string_error)?;
         let mut params = CertificateParams::new(vec![host.to_owned()]).map_err(string_error)?;
+        params.not_before = now - time::Duration::minutes(5);
+        params.not_after = now + time::Duration::days(90);
+        params.use_authority_key_identifier_extension = true;
+        params.distinguished_name.push(
+            DnType::CommonName,
+            if host.len() <= 64 {
+                host
+            } else {
+                "Reqly Local Debug"
+            },
+        );
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         let certificate = params
@@ -354,7 +380,7 @@ pub struct Server {
     routing: Routing,
     pub decrypt_all: watch::Sender<bool>,
     certificate: Arc<CertificateAuthority>,
-    tls_configs: Mutex<HashMap<String, Arc<ServerConfig>>>,
+    tls_configs: Mutex<HashMap<String, (OffsetDateTime, Arc<ServerConfig>)>>,
     client: Client<HttpsConnector<HttpConnector>, Body>,
     host_clients: Mutex<HashMap<IpAddr, Client<HttpsConnector<HttpConnector<FixedIp>>, Body>>>,
     on_capture: Arc<dyn Fn(Capture) + Send + Sync>,
@@ -439,7 +465,8 @@ impl Server {
         self.routing.clone()
     }
 
-    pub async fn serve(self, listener: TcpListener) {
+    pub async fn serve(self, listener: impl Into<Arc<TcpListener>>) {
+        let listener = listener.into();
         let Ok(address) = listener.local_addr() else {
             return;
         };
@@ -454,6 +481,7 @@ impl Server {
                     let Ok((stream, _)) = accepted else { return };
                     let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
                     let _ = stream.set_nodelay(true);
+                    let local = stream.local_addr().ok();
                     let server = server.clone();
                     connections.spawn(async move {
                         let _slot = slot;
@@ -462,7 +490,9 @@ impl Server {
                             let server = server.clone();
                             let tunnel_sender = tunnel_sender.clone();
                             async move {
-                                let response = if request.method() == Method::CONNECT {
+                                let response = if is_ca_download(&request, local) {
+                                    server.download_certificate(&request)
+                                } else if request.method() == Method::CONNECT {
                                     server.connect(&mut request, tunnel_sender, port).await
                                 } else {
                                     server.forward(request, None).await
@@ -483,6 +513,41 @@ impl Server {
                 }
             }
         }
+    }
+
+    fn download_certificate<B>(&self, request: &Request<B>) -> Response<Body> {
+        let Ok(der) = crate::debug_proxy_trust::certificate_der(&self.certificate.certificate)
+        else {
+            return plain(StatusCode::INTERNAL_SERVER_ERROR, "无法读取根证书");
+        };
+        let apple = request.uri().path() == APPLE_PROFILE_PATH;
+        let (mime, filename, contents) = if apple {
+            (
+                "application/x-apple-aspen-config",
+                "reqly-ca.mobileconfig",
+                apple_ca_profile(der.as_ref()),
+            )
+        } else {
+            (
+                "application/x-x509-ca-cert",
+                "reqly-ca.crt",
+                der.as_ref().to_vec(),
+            )
+        };
+        Response::builder()
+            .header(http::header::CONTENT_TYPE, mime)
+            .header(
+                http::header::CONTENT_DISPOSITION,
+                format!("inline; filename=\"{filename}\""),
+            )
+            .header(http::header::CONTENT_LENGTH, contents.len())
+            .header(http::header::CACHE_CONTROL, "no-store")
+            .body(if request.method() == Method::HEAD {
+                Body::empty()
+            } else {
+                Body::from(contents)
+            })
+            .expect("valid certificate response")
     }
 
     async fn connect(
@@ -577,14 +642,18 @@ impl Server {
 
     fn tls_config(&self, host: &str) -> Result<Arc<ServerConfig>, String> {
         let mut configs = self.tls_configs.lock().map_err(string_error)?;
-        if let Some(config) = configs.get(host) {
+        let now = OffsetDateTime::now_utc();
+        if let Some((issued, config)) = configs.get(host)
+            && now >= *issued - time::Duration::minutes(5)
+            && now < *issued + time::Duration::days(89)
+        {
             return Ok(config.clone());
         }
-        let config = self.certificate.server_config(host)?;
+        let config = self.certificate.server_config(host, now)?;
         if configs.len() == 100 {
             configs.clear();
         }
-        configs.insert(host.to_owned(), config.clone());
+        configs.insert(host.to_owned(), (now, config.clone()));
         Ok(config)
     }
 
@@ -802,6 +871,64 @@ impl Server {
         (self.on_capture)(capture);
         response
     }
+}
+
+fn apple_ca_profile(der: &[u8]) -> Vec<u8> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    // The same CA keeps its profile identity across downloads, including legacy CAs
+    // without an organization in the X.509 subject.
+    let hash = ring::digest::digest(&ring::digest::SHA256, der);
+    let profile_id =
+        uuid::Builder::from_custom_bytes(hash.as_ref()[..16].try_into().unwrap()).into_uuid();
+    let payload_id =
+        uuid::Builder::from_custom_bytes(hash.as_ref()[16..].try_into().unwrap()).into_uuid();
+    let certificate = STANDARD.encode(der);
+    format!(r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadVersion</key><integer>1</integer>
+  <key>PayloadIdentifier</key><string>com.wms.reqly.ca.{profile_id}</string>
+  <key>PayloadUUID</key><string>{profile_id}</string>
+  <key>PayloadDisplayName</key><string>Reqly Local Debug CA</string>
+  <key>PayloadOrganization</key><string>Reqly</string>
+  <key>PayloadDescription</key><string>Reqly HTTPS 调试根证书</string>
+  <key>PayloadContent</key><array><dict>
+    <key>PayloadType</key><string>com.apple.security.root</string>
+    <key>PayloadVersion</key><integer>1</integer>
+    <key>PayloadIdentifier</key><string>com.wms.reqly.ca.{profile_id}.root</string>
+    <key>PayloadUUID</key><string>{payload_id}</string>
+    <key>PayloadDisplayName</key><string>Reqly Local Debug CA</string>
+    <key>PayloadOrganization</key><string>Reqly</string>
+    <key>PayloadCertificateFileName</key><string>reqly-ca.cer</string>
+    <key>PayloadContent</key><data>{certificate}</data>
+  </dict></array>
+</dict></plist>"#).into_bytes()
+}
+
+fn is_ca_download<B>(request: &Request<B>, local: Option<SocketAddr>) -> bool {
+    let uri = request.uri();
+    if !matches!(uri.path(), CA_DOWNLOAD_PATH | APPLE_PROFILE_PATH)
+        || !matches!(*request.method(), Method::GET | Method::HEAD)
+    {
+        return false;
+    }
+    let Some(local) = local else { return false };
+    // Browsers use an absolute URI when the phone already has its HTTP proxy configured.
+    let authority = uri.authority().cloned().or_else(|| {
+        request
+            .headers()
+            .get(http::header::HOST)?
+            .to_str()
+            .ok()?
+            .parse::<Authority>()
+            .ok()
+    });
+    uri.scheme_str().is_none_or(|scheme| scheme == "http")
+        && authority.is_some_and(|host| {
+            host.port_u16().unwrap_or(80) == local.port()
+                && host.host().parse::<IpAddr>().ok() == Some(local.ip())
+        })
 }
 
 fn request_url(parts: &http::request::Parts, tunnel: Option<&Url>) -> Result<Url, String> {
@@ -1078,6 +1205,64 @@ mod tests {
             pki_types::{CertificateDer, ServerName, pem::PemObject},
         },
     };
+
+    #[tokio::test]
+    async fn mobile_certificate_endpoint_serves_only_the_active_public_ca() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let ca = Arc::new(CertificateAuthority::generate().unwrap());
+        let expected = CertificateDer::from_pem_slice(ca.certificate.as_bytes()).unwrap();
+        let (tx, mut captures) = tokio::sync::mpsc::unbounded_channel();
+        let server = Server::new(Profile::direct(), Routes::default(), ca, move |capture| {
+            tx.send(capture).unwrap();
+        })
+        .unwrap();
+        let proxy = tokio::spawn(server.serve(listener));
+        for (method, prefix, path) in [
+            ("GET", String::new(), CA_DOWNLOAD_PATH),
+            ("GET", format!("http://{address}"), CA_DOWNLOAD_PATH),
+            ("HEAD", String::new(), CA_DOWNLOAD_PATH),
+            ("GET", String::new(), APPLE_PROFILE_PATH),
+            ("GET", format!("http://{address}"), APPLE_PROFILE_PATH),
+        ] {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            stream.write_all(format!("{method} {prefix}{path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+            let mut response = Vec::new();
+            tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut response))
+                .await
+                .unwrap()
+                .unwrap();
+            let split = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let headers = String::from_utf8_lossy(&response[..split]).to_ascii_lowercase();
+            assert!(headers.starts_with("http/1.1 200"));
+            assert!(headers.contains("cache-control: no-store"));
+            let body = &response[split + 4..];
+            if path == APPLE_PROFILE_PATH {
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                assert!(headers.contains("content-type: application/x-apple-aspen-config"));
+                let profile = std::str::from_utf8(body).unwrap();
+                assert!(profile.contains("<key>PayloadOrganization</key><string>Reqly</string>"));
+                assert!(profile.contains(&format!(
+                    "<data>{}</data>",
+                    STANDARD.encode(expected.as_ref())
+                )));
+                assert!(!profile.contains("PRIVATE KEY"));
+                continue;
+            }
+            assert!(headers.contains("content-type: application/x-x509-ca-cert"));
+            if method == "HEAD" {
+                assert!(body.is_empty());
+            } else {
+                assert_eq!(body, expected.as_ref());
+            }
+        }
+        assert!(captures.try_recv().is_err());
+        let unrelated = Request::get(format!("http://example.test{CA_DOWNLOAD_PATH}"))
+            .body(())
+            .unwrap();
+        assert!(!is_ca_download(&unrelated, Some(address)));
+        proxy.abort();
+    }
 
     #[tokio::test]
     async fn multiplexes_intercepted_https_requests_over_one_h2_connection() {
