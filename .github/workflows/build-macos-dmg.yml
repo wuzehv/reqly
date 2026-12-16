@@ -11,57 +11,108 @@ concurrency:
   group: macos-dmg-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+
 jobs:
-  build-dmg:
-    name: Build Universal DMG
-    runs-on: macos-15-intel
+  build-binary:
+    name: Compile ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    env:
+      TARGET: ${{ matrix.arch }}-apple-darwin
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Restore universal bundle cache
-        id: universal-bundle-cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            src-tauri/target/universal-apple-darwin/release/bundle/macos
-            src-tauri/target/universal-apple-darwin/release/bundle/dmg
-          key: reqly-macos-universal-${{ github.sha }}
-
       - name: Set up Node.js
-        if: steps.universal-bundle-cache.outputs.cache-hit != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
 
       - name: Install Rust toolchain
-        if: steps.universal-bundle-cache.outputs.cache-hit != 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-apple-darwin,aarch64-apple-darwin
+          targets: ${{ env.TARGET }}
 
       - name: Cache Rust build
-        if: steps.universal-bundle-cache.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          shared-key: macos-universal
-          cache-on-failure: true
+          shared-key: macos-${{ matrix.arch }}
+          # A new release tag can restore the default branch cache, but not another tag's.
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
       - name: Install frontend dependencies
-        if: steps.universal-bundle-cache.outputs.cache-hit != 'true'
-        run: npm ci
+        run: npm ci --no-audit --no-fund
 
-      - name: Build macOS universal app
-        if: steps.universal-bundle-cache.outputs.cache-hit != 'true'
+      - name: Compile app without bundling
+        run: npm run tauri -- build --target "$TARGET" --no-bundle
+
+      - name: Upload architecture binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: reqly-macos-bin-${{ matrix.arch }}
+          path: src-tauri/target/${{ env.TARGET }}/release/reqly
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+
+  build-dmg:
+    name: Build Universal DMG
+    needs: build-binary
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Tauri CLI
+        run: npm ci --no-audit --no-fund
+
+      - name: Download architecture binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: reqly-macos-bin-*
+          path: ${{ runner.temp }}/reqly-binaries
+
+      - name: Merge Intel and Apple Silicon binaries
+        run: |
+          OUTPUT="src-tauri/target/universal-apple-darwin/release"
+          mkdir -p "$OUTPUT"
+          lipo -create \
+            "$RUNNER_TEMP/reqly-binaries/reqly-macos-bin-aarch64/reqly" \
+            "$RUNNER_TEMP/reqly-binaries/reqly-macos-bin-x86_64/reqly" \
+            -output "$OUTPUT/reqly"
+          chmod +x "$OUTPUT/reqly"
+          lipo "$OUTPUT/reqly" -verify_arch x86_64 arm64
+
+      - name: Bundle universal app and sign updater
         env:
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
-        run: npm run tauri -- build --target universal-apple-darwin --bundles app
+        run: |
+          npm run tauri -- bundle --target universal-apple-darwin --bundles app
+          MACOS_DIR="src-tauri/target/universal-apple-darwin/release/bundle/macos"
+          test -s "$MACOS_DIR/reqly.app.tar.gz"
+          test -s "$MACOS_DIR/reqly.app.tar.gz.sig"
 
       - name: Verify executable architecture
         run: |
@@ -70,7 +121,6 @@ jobs:
           lipo "$APP_EXECUTABLE" -verify_arch x86_64 arm64
 
       - name: Create macOS DMG
-        if: steps.universal-bundle-cache.outputs.cache-hit != 'true'
         run: |
           APP_PATH="src-tauri/target/universal-apple-darwin/release/bundle/macos/reqly.app"
           DMG_DIR="src-tauri/target/universal-apple-darwin/release/bundle/dmg"
@@ -97,6 +147,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: reqly-macos-universal-dmg
+          compression-level: 0
           path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 14
@@ -105,6 +156,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: reqly-macos-updater
+          compression-level: 0
           path: |
             src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
             src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
