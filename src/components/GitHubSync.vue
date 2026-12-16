@@ -219,7 +219,7 @@ async function run(action) {
             <ArrowUp v-else-if="item.direction === 'push'" :size="13" /><ArrowDown v-else :size="13" />
             {{ describe(item) }}
           </span>
-          <span :title="item.path">{{ kinds[item.path.split('/')[1]] }} · {{ item.name || "未命名" }}</span>
+          <span :title="`${item.name || '未命名'}\n${item.path}`">{{ kinds[item.path.split('/')[1]] }} · {{ item.name || "未命名" }}</span>
           <AppSelect v-if="item.direction === 'conflict'" v-model="choices[item.path]" :label="`处理冲突 ${item.name}`"
             placeholder="选择保留版本" :disabled="busy" :options="[
               { value: 'local', label: item.localDeleted ? '按本地删除' : '保留本地' },
@@ -240,7 +240,8 @@ async function run(action) {
 </template>
 
 <style scoped>
-.github-sync, .sync-preview { display: grid; gap: 10px; min-width: 0; font-size: 12px; }
+.github-sync { gap: var(--sync-gap); }
+.github-sync, .sync-preview { display: grid; min-width: 0; font-size: 12px; }
 .sync-fields { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: end; gap: 10px; }
 .sync-fields .field, .sync-fields input { min-width: 0; font-family: var(--font-sans); }
 .token-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
@@ -251,15 +252,16 @@ async function run(action) {
 .sync-info dt svg { color: var(--muted); }
 .sync-info dt:first-of-type svg { color: var(--status-success); }
 .sync-info dd { margin: 0; color: var(--text); }
-.sync-options { display: flex; }
+/* Offset the space around the 15px track inside AppSwitch's 30px click target. */
+.sync-options { display: flex; margin-block: -7.5px; }
 .sync-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .sync-actions .primary-button { font: inherit; }
 .conflict-actions .dialog-button { height: 28px; padding-inline: 9px; }
-.sync-preview { border-top: 1px solid var(--line); padding-top: 12px; }
+.sync-preview { border-top: 1px solid var(--line); padding-top: var(--sync-gap); gap: 10px; }
 .sync-list { max-height: 260px; overflow: auto; }
-.sync-item { display: flex; align-items: center; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line-soft); }
+.sync-item { display: flex; align-items: center; gap: 12px; min-height: 32px; border-bottom: 1px solid var(--line-soft); }
 .sync-item > span:first-child, .github-sync p[role] { display: flex; align-items: center; gap: 5px; color: var(--status-success); }
-.sync-item > span:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.sync-item :deep(.app-select) { max-width: 44%; height: 28px; }
+.sync-item > span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sync-item :deep(.app-select) { max-width: 44%; height: 24px; padding-inline: 7px; }
 .sync-item span.warning, .github-sync p[role="alert"], .github-sync p.conflict-deletions { color: var(--red); }
 </style>

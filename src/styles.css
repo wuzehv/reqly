@@ -682,6 +682,8 @@ input[type="checkbox"] { width: 13px; height: 13px; margin: 0 0 0 5px; accent-co
 .collection-script-content code { color: #c1a78d; font: 12px var(--font-mono); }
 .settings-content { flex: 1; overflow: auto; padding: 0 0 24px; }
 .setting-section { position: relative; padding: 22px; border-bottom: 1px solid color-mix(in srgb, var(--text) 14%, transparent); background: color-mix(in srgb, var(--panel) 76%, var(--panel-soft)); }
+.setting-section:has(> .github-sync) { --sync-gap: 14px; }
+.setting-section:has(> .github-sync > .sync-actions:last-child) { padding-bottom: var(--sync-gap); }
 .setting-section::after { content: ""; position: absolute; bottom: -1px; left: 22px; width: 44px; height: 2px; border-radius: 1px; background: color-mix(in srgb, var(--accent) 42%, transparent); }
 .setting-section:last-child::after { display: none; }
 .setting-section:nth-child(even) { background: var(--panel); }
