@@ -87,6 +87,80 @@ fn sync(db: &mut Connection, repo: &mut TestRepo) -> Result<Value> {
     synchronize(db, repo, "test", PASSWORD, &input)
 }
 
+fn add_generated(db: &mut Connection, group_id: &str, request_id: &str, source: &str) {
+    let mut data = storage::read_workspace_data(db, false).unwrap();
+    data.workspace["collections"].as_array_mut().unwrap().push(json!({
+        "id":group_id, "name":"自动生成接口", "generatedSource":source, "requestsLoaded":true,
+        "requests":[{"id":request_id,"name":"same","method":"GET","url":"https://example.test","bodyType":"none"}],
+        "groups":[{"id":format!("child-{group_id}"),"name":"child","requestsLoaded":true,"requests":[
+            {"id":format!("{request_id}-child"),"name":"same","method":"GET","url":"https://example.test","bodyType":"none"}
+        ]}]
+    }));
+    let tx = db.transaction().unwrap();
+    storage::write_workspace(&tx, &data.workspace).unwrap();
+    tx.commit().unwrap();
+}
+
+#[test]
+fn independent_generated_collections_converge_without_losing_requests_or_children() {
+    let mut first = database("first", json!([]));
+    let mut second = database("second", json!([]));
+    let mut repo = TestRepo::default();
+    add_generated(&mut first, "legacy", "a", "response-url");
+    add_generated(&mut second, "reqly-generated", "b", "response-url");
+    sync(&mut first, &mut repo).unwrap();
+    let result = sync(&mut second, &mut repo).unwrap();
+    assert_eq!(result["mergedGenerated"], 1);
+    assert!(!repo.files.contains_key("reqly/collections/legacy.json"));
+    sync(&mut first, &mut repo).unwrap();
+    for db in [&first, &second] {
+        let snapshot = storage::read_workspace_data(db, false).unwrap();
+        let collections = documents::rows(&snapshot.workspace["collections"]);
+        assert_eq!(collections.len(), 2);
+        let generated = collections
+            .iter()
+            .find(|c| c["id"] == "reqly-generated")
+            .unwrap();
+        assert_eq!(documents::rows(&generated["requests"]).len(), 2);
+        assert_eq!(documents::rows(&generated["groups"]).len(), 2);
+        let names: BTreeSet<_> = documents::rows(&generated["requests"])
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, BTreeSet::from(["a", "b"]));
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM request_search", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            4
+        );
+    }
+    let again = synchronize(&mut second, &mut repo, "test", PASSWORD, &options()).unwrap();
+    assert_eq!(again["changes"], json!([]));
+    assert_eq!(again["mergedGenerated"], 0);
+}
+
+#[test]
+fn generated_duplicates_are_repaired_even_on_upload_only_sync() {
+    let mut db = database("local", json!([]));
+    add_generated(&mut db, "old-capture", "a", "capture");
+    add_generated(&mut db, "old-url", "b", "response-url");
+    let mut repo = TestRepo::default();
+    let result = sync(&mut db, &mut repo).unwrap();
+    assert_eq!(result["pulled"], 0);
+    assert_eq!(result["mergedGenerated"], 1);
+    let snapshot = storage::read_workspace_data(&db, false).unwrap();
+    assert_eq!(documents::rows(&snapshot.workspace["collections"]).len(), 2);
+    assert_eq!(snapshot.workspace["collections"][1]["requestCount"], 2);
+    assert_eq!(
+        repo.files
+            .keys()
+            .filter(|k| k.starts_with("reqly/collections/"))
+            .count(),
+        2
+    );
+}
+
 #[test]
 fn private_sync_is_opt_in_and_preserves_the_last_shared_version_when_disabled() {
     assert!(SyncKey::derive("123456789012345", [1; 16]).is_err());

@@ -11,6 +11,7 @@ import RequestWorkbench from "./components/RequestWorkbench.vue";
 import RequestFields from "./components/RequestFields.vue";
 import AppSwitch from "./components/AppSwitch.vue";
 import AppSelect from "./components/AppSelect.vue";
+import VariablePrivacyButton from "./components/VariablePrivacyButton.vue";
 import ListenerAddressList from "./components/ListenerAddressList.vue";
 import ListenerAddressToggle from "./components/ListenerAddressToggle.vue";
 import RequestBodyEditor from "./components/RequestBodyEditor.vue";
@@ -43,7 +44,6 @@ import {
   GripVertical,
   List,
   ListX,
-  Lock,
   Moon,
   Network,
   Pencil,
@@ -61,7 +61,6 @@ import {
   Sun,
   Terminal,
   Trash2,
-  Unlock,
   X,
 } from "@lucide/vue";
 
@@ -1142,8 +1141,12 @@ const variableHierarchy = computed(() => {
 const methodClass = (method) => `method-${method.toLowerCase()}`;
 const sidebarNameParts = (value) => String(value || "").split(/([A-Z][A-Z0-9_-]*[A-Z0-9])/g).filter(Boolean);
 const isSidebarCapsPart = (value) => /^[A-Z][A-Z0-9_-]*[A-Z0-9]$/.test(value);
+const generatedRequestCollectionName = "自动生成接口";
+const generatedRequestCollectionId = "reqly-generated";
 function isGeneratedCollection(collection) {
-  return ["response-url", "capture"].includes(collection.generatedSource) || collection.name === "自动生成接口";
+  return collection.id === generatedRequestCollectionId
+    || ["response-url", "capture"].includes(collection.generatedSource)
+    || collection.name === generatedRequestCollectionName;
 }
 
 function generatedCollectionsLast(collections) {
@@ -1177,15 +1180,14 @@ function temporaryRequestName(url) {
   }
 }
 
-const generatedRequestCollectionName = "自动生成接口";
-
 function findGeneratedRequestCollection() {
-  return workspace.collections.find((item) => item.generatedSource === "response-url" || item.name === generatedRequestCollectionName);
+  return workspace.collections.find(item => item.id === generatedRequestCollectionId)
+    || workspace.collections.find(isGeneratedCollection);
 }
 
 function makeGeneratedRequestCollection() {
   return {
-    id: uid(),
+    id: generatedRequestCollectionId,
     name: generatedRequestCollectionName,
     expanded: true,
     generatedSource: "response-url",
@@ -4137,7 +4139,7 @@ async function flushWorkspaceChanges() {
 }
 
 async function refreshSyncedWorkspace(result) {
-  if (!result.pulled) return;
+  if (!result.pulled && !result.mergedGenerated) return;
   // Replace the cached summaries and details together so an old editor cannot overwrite a pull.
   const openIds = new Set(openRequestIds.value);
   const loadedIds = new Set(workspace.collections.flatMap(requestContainers)
@@ -5490,8 +5492,8 @@ onBeforeUnmount(() => {
                 <div class="environment-create-fields direct-variable-fields">
                   <input v-model="variableDraftKey" :class="{ invalid: variableDraftKey.trim() && !validVariableKey(variableDraftKey.trim()) }" placeholder="变量名" @keydown.enter="addDirectVariable" />
                   <input v-model="variableDraftValue" :type="variableDraftIsPrivate ? 'password' : 'text'" placeholder="值" autocomplete="off" @keydown.enter="addDirectVariable" />
-                  <button type="button" class="draft-privacy" :class="{ private: variableDraftIsPrivate }" :title="variableDraftIsPrivate ? '隐私变量不会通过 MCP 返回' : '公开变量可通过 MCP 读取'" @click="variableDraftIsPrivate = !variableDraftIsPrivate"><Lock v-if="variableDraftIsPrivate" :size="13" /><Unlock v-else :size="13" />{{ variableDraftIsPrivate ? '隐私' : '公开' }}</button>
-                  <button :disabled="!variableDraftKey.trim() || !validVariableKey(variableDraftKey.trim())" @click="addDirectVariable"><Plus :size="14" />添加变量</button>
+                  <VariablePrivacyButton v-model="variableDraftIsPrivate" />
+                  <button type="button" class="dialog-button" :disabled="!variableDraftKey.trim() || !validVariableKey(variableDraftKey.trim())" @click="addDirectVariable"><Plus :size="14" />添加变量</button>
                 </div>
               </div>
               <div class="namespace-row root"><span>{{ settingsEnvironment?.name }}</span></div>
@@ -5499,7 +5501,7 @@ onBeforeUnmount(() => {
                 <input v-model="item.enabled" type="checkbox" aria-label="启用" />
                 <input :value="item.key" :class="{ invalid: !validVariableKey(item.key) }" placeholder="变量名" @change="renameVariableKey(item, $event.target.value)" />
                 <input v-model="item.value" :type="item.isPrivate ? 'password' : 'text'" placeholder="值" autocomplete="off" @change="syncInitialVariableValue(item)" />
-                <button class="row-action variable-privacy" :class="{ private: item.isPrivate }" :title="item.isPrivate ? '隐私变量：MCP 无法读取，点击设为公开' : '公开变量：MCP 可读取，点击设为隐私'" @click="item.isPrivate = !item.isPrivate"><Lock v-if="item.isPrivate" :size="13" /><Unlock v-else :size="13" /></button>
+                <VariablePrivacyButton v-model="item.isPrivate" compact />
                 <button class="row-action" title="删除" @click="removeVariable(item)"><X :size="14" /></button>
               </div>
 
@@ -5521,7 +5523,7 @@ onBeforeUnmount(() => {
                     <input v-model="item.enabled" type="checkbox" aria-label="启用" />
                     <input :value="variableLeafName(item)" placeholder="变量名" @change="renameVariableLeaf(item, group.path, $event.target.value)" />
                     <input v-model="item.value" :type="item.isPrivate ? 'password' : 'text'" placeholder="值" autocomplete="off" @change="syncInitialVariableValue(item)" />
-                    <button class="row-action variable-privacy" :class="{ private: item.isPrivate }" :title="item.isPrivate ? '隐私变量：MCP 无法读取，点击设为公开' : '公开变量：MCP 可读取，点击设为隐私'" @click="item.isPrivate = !item.isPrivate"><Lock v-if="item.isPrivate" :size="13" /><Unlock v-else :size="13" /></button>
+                    <VariablePrivacyButton v-model="item.isPrivate" compact />
                     <button class="row-action" title="删除" @click="removeVariable(item)"><X :size="14" /></button>
                   </div>
                   <section v-for="subgroup in group.groups" :key="subgroup.path" class="namespace-group nested">
@@ -5535,7 +5537,7 @@ onBeforeUnmount(() => {
                         <input v-model="item.enabled" type="checkbox" aria-label="启用" />
                         <input :value="variableLeafName(item)" placeholder="变量名" @change="renameVariableLeaf(item, subgroup.path, $event.target.value)" />
                         <input v-model="item.value" :type="item.isPrivate ? 'password' : 'text'" placeholder="值" autocomplete="off" @change="syncInitialVariableValue(item)" />
-                        <button class="row-action variable-privacy" :class="{ private: item.isPrivate }" :title="item.isPrivate ? '隐私变量：MCP 无法读取，点击设为公开' : '公开变量：MCP 可读取，点击设为隐私'" @click="item.isPrivate = !item.isPrivate"><Lock v-if="item.isPrivate" :size="13" /><Unlock v-else :size="13" /></button>
+                        <VariablePrivacyButton v-model="item.isPrivate" compact />
                         <button class="row-action" title="删除" @click="removeVariable(item)"><X :size="14" /></button>
                       </div>
                     </div>

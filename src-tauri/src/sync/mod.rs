@@ -302,6 +302,13 @@ fn sync_workspace(
     let paths: BTreeSet<_> = local.keys().chain(index.hashes.keys()).collect();
     let mut merged = local.clone();
     let mut changes = Vec::new();
+    let mut generated_paths: BTreeSet<&str> = local
+        .iter()
+        .filter(|(path, doc)| {
+            path.starts_with("reqly/collections/") && documents::is_generated(doc)
+        })
+        .map(|(path, _)| path.as_str())
+        .collect();
     let mut pulls = 0;
     let mut pushes = 0;
     for path in paths {
@@ -333,6 +340,13 @@ fn sync_workspace(
         if !apply {
             let local_name = local.get(path).and_then(|d| d.data["name"].as_str());
             let remote_name = index.names.get(path).map(String::as_str);
+            if pull && path.starts_with("reqly/collections/") {
+                if remote_name == Some(documents::GENERATED_NAME) {
+                    generated_paths.insert(path);
+                } else if there.is_none() {
+                    generated_paths.remove(path.as_str());
+                }
+            }
             changes.push(json!({
                 "path":path, "name":local_name.or(remote_name), "remoteName":remote_name,
                 "direction": if conflict {"conflict"} else if pull {"pull"} else {"push"},
@@ -354,10 +368,12 @@ fn sync_workspace(
     }
     if !apply {
         return Ok(
-            json!({"initialized":initialized, "preview":fingerprint, "changes":changes, "commit":head.commit}),
+            json!({"initialized":initialized, "preview":fingerprint, "changes":changes, "commit":head.commit,
+                "mergedGenerated":generated_paths.len().saturating_sub(1)}),
         );
     }
 
+    let merged_generated = documents::merge_generated(&mut merged, &local)?;
     let old_profiles = snapshot.debug_proxy_profiles.clone();
     documents::apply(&mut snapshot, &merged, options.sync_private)?;
     let profiles_changed = snapshot.debug_proxy_profiles != old_profiles;
@@ -443,13 +459,16 @@ fn sync_workspace(
     if db_version(&tx)? != version {
         return Err("本机数据已变化，远端版本已保留，请重新预览".into());
     }
-    if pulls > 0 {
+    if pulls > 0 || merged_generated > 0 {
         for id in &snapshot.deleted_requests {
             if final_docs.contains_key(&format!("reqly/requests/{id}.json")) {
                 tx.execute("DELETE FROM deleted_requests WHERE id=?1", [id])
                     .map_err(|e| e.to_string())?;
             }
         }
+        // All containers are loaded here. Rebuild search entries once, including moved requests.
+        tx.execute("DELETE FROM request_search", [])
+            .map_err(|e| e.to_string())?;
         storage::write_workspace(&tx, &snapshot.workspace)?;
         storage::write_debug_proxy_profiles(&tx, &snapshot.debug_proxy_profiles)?;
     }
@@ -463,7 +482,7 @@ fn sync_workspace(
     Ok(json!({
         "commit":commit, "pulled":pulls, "pushed":pushes,
         "profilesChanged":profiles_changed, "profiles":snapshot.debug_proxy_profiles,
-        "requestIds":request_ids
+        "requestIds":request_ids, "mergedGenerated":merged_generated
     }))
 }
 

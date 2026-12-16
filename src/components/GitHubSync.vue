@@ -2,7 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowDown, ArrowUp, Check, CircleAlert, ExternalLink, Eye, GitMerge, KeyRound, Laptop, Plug, RefreshCw, ShieldCheck, Trash2, X } from "@lucide/vue";
+import { ArrowDown, ArrowUp, Check, CircleAlert, Cloud, ExternalLink, Eye, GitMerge, KeyRound, Laptop, Plug, RefreshCw, ShieldCheck, Trash2, X } from "@lucide/vue";
 import AppSwitch from "./AppSwitch.vue";
 import AppSelect from "./AppSelect.vue";
 
@@ -37,6 +37,14 @@ const conflicts = computed(() => result.value?.changes.filter(change => change.d
 const ready = computed(() => !loadingCredentials.value && repo.value.trim() && branch.value.trim() && (token.value.trim() || saved.value.hasToken));
 const validPassword = computed(() => password.value ? passwordLength.value >= minPasswordLength : saved.value.hasKey);
 const resolved = computed(() => conflicts.value.every(change => choices.value[change.path]));
+const conflictDeletions = computed(() => conflicts.value.filter(item =>
+  (choices.value[item.path] === "local" && item.localDeleted)
+  || (choices.value[item.path] === "remote" && item.remoteDeleted),
+).length);
+
+function chooseAllConflicts(side) {
+  choices.value = Object.fromEntries(conflicts.value.map(item => [item.path, side]));
+}
 
 function clearPreview() {
   result.value = null;
@@ -134,7 +142,8 @@ async function run(action) {
       result.value = response;
     } else {
       await props.refresh(response);
-      notice.value = `同步完成，上传 ${response.pushed} 项，拉取 ${response.pulled} 项 · ${response.commit.slice(0, 7)}`;
+      const merged = response.mergedGenerated ? `，合并 ${response.mergedGenerated} 个重复分组` : "";
+      notice.value = `同步完成，上传 ${response.pushed} 项，拉取 ${response.pulled} 项${merged} · ${response.commit.slice(0, 7)}`;
     }
   } catch (reason) {
     clearPreview();
@@ -190,7 +199,19 @@ async function run(action) {
     <div v-if="result" class="sync-preview">
       <strong>{{ result.initialized ? "同步预览" : "首次同步 · 创建 reqly 目录" }}</strong>
       <p v-if="result.changes.length">{{ result.changes.length }} 项变更，{{ conflicts.length }} 项冲突</p>
-      <p v-else>两端数据一致</p>
+      <p v-else-if="!result.mergedGenerated">两端数据一致</p>
+      <p v-if="result.mergedGenerated">将合并 {{ result.mergedGenerated }} 个重复的「自动生成接口」分组，保留其中的接口和子分组</p>
+      <div v-if="conflicts.length" class="sync-actions conflict-actions" role="group" aria-label="快速处理冲突">
+        <button type="button" class="dialog-button" :disabled="busy" @click="chooseAllConflicts('local')">
+          <Laptop :size="14" aria-hidden="true" />全部保留本地
+        </button>
+        <button type="button" class="dialog-button" :disabled="busy" @click="chooseAllConflicts('remote')">
+          <Cloud :size="14" aria-hidden="true" />全部保留远端
+        </button>
+      </div>
+      <p v-if="conflictDeletions" class="conflict-deletions" role="status">
+        <Trash2 :size="14" aria-hidden="true" />确认同步后，{{ conflictDeletions }} 项冲突将按所选版本删除
+      </p>
       <div v-if="result.changes.length" class="sync-list">
         <div v-for="item in result.changes" :key="item.path" class="sync-item">
           <span :class="{ warning: item.direction === 'conflict' || item.localDeleted && item.direction === 'push' || item.remoteDeleted && item.direction === 'pull' }">
@@ -233,11 +254,12 @@ async function run(action) {
 .sync-options { display: flex; }
 .sync-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .sync-actions .primary-button { font: inherit; }
+.conflict-actions .dialog-button { height: 28px; padding-inline: 9px; }
 .sync-preview { border-top: 1px solid var(--line); padding-top: 12px; }
 .sync-list { max-height: 260px; overflow: auto; }
 .sync-item { display: flex; align-items: center; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line-soft); }
 .sync-item > span:first-child, .github-sync p[role] { display: flex; align-items: center; gap: 5px; color: var(--status-success); }
 .sync-item > span:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .sync-item :deep(.app-select) { max-width: 44%; height: 28px; }
-.sync-item span.warning, .github-sync p[role="alert"] { color: var(--red); }
+.sync-item span.warning, .github-sync p[role="alert"], .github-sync p.conflict-deletions { color: var(--red); }
 </style>

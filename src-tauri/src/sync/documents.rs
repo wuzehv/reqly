@@ -2,9 +2,11 @@ use super::Result;
 use crate::storage::WorkspaceSnapshot;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub type Documents = BTreeMap<String, Document>;
+const GENERATED_ID: &str = "reqly-generated";
+pub const GENERATED_NAME: &str = "自动生成接口";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Document {
@@ -59,6 +61,80 @@ fn default_id(workspace: &Value) -> Result<&str> {
         .iter()
         .find(|env| env["isDefault"] == true)
         .ok_or("工作区缺少默认环境")?)
+}
+
+pub fn is_generated(doc: &Document) -> bool {
+    doc.data["id"] == GENERATED_ID
+        || doc.data["name"] == GENERATED_NAME
+        || matches!(
+            doc.data["generatedSource"].as_str(),
+            Some("response-url" | "capture")
+        )
+}
+
+// Older clients used different collection IDs for generated requests on each device.
+// Keep one existing ID, and move only its peers' direct requests and subgroups.
+pub fn merge_generated(docs: &mut Documents, local: &Documents) -> Result<usize> {
+    let mut candidates: Vec<_> = docs
+        .iter()
+        .filter(|(path, doc)| path.starts_with("reqly/collections/") && is_generated(doc))
+        .map(|(path, doc)| (path.clone(), doc.clone()))
+        .collect();
+    if candidates.is_empty() {
+        return Ok(0);
+    }
+    candidates.sort_by_key(|(_, doc)| {
+        (
+            doc.data["id"] != GENERATED_ID,
+            doc.data["generatedSource"] != "response-url",
+            doc.position,
+        )
+    });
+    let (target_path, target) = &candidates[0];
+    let target_id = id(&target.data)?.to_owned();
+    let mut aliases = BTreeSet::new();
+    let mut settings = target.data.clone();
+    for (path, other) in candidates.iter().skip(1) {
+        for (field, default) in [("preScriptProfileId", ""), ("cookiePolicy", "environment")] {
+            let value = other.data[field].as_str().unwrap_or(default);
+            let current = settings[field].as_str().unwrap_or(default);
+            if value == default {
+                continue;
+            }
+            if current != default
+                && (value != current
+                    || (field == "preScriptProfileId"
+                        && settings["preScriptPlaceholders"]
+                            != other.data["preScriptPlaceholders"]))
+            {
+                return Err("自动生成分组的脚本或 Cookie 设置不同，请先统一设置再合并".into());
+            }
+            settings[field] = value.into();
+            if field == "preScriptProfileId" {
+                settings["preScriptPlaceholders"] = other.data["preScriptPlaceholders"].clone();
+            }
+        }
+        aliases.insert(id(&other.data)?.to_owned());
+        docs.remove(path);
+    }
+    if !aliases.is_empty() {
+        settings["generatedSource"] = "response-url".into();
+        docs.get_mut(target_path).unwrap().data = settings;
+    }
+    // A peer may already have consolidated a group while this device added new requests to it.
+    for (path, doc) in local {
+        if path.starts_with("reqly/collections/") && !docs.contains_key(path) && is_generated(doc) {
+            aliases.insert(id(&doc.data)?.to_owned());
+        }
+    }
+    for (path, doc) in docs {
+        if (path.starts_with("reqly/requests/") || path.starts_with("reqly/groups/"))
+            && aliases.contains(&doc.parent)
+        {
+            doc.parent.clone_from(&target_id);
+        }
+    }
+    Ok(candidates.len() - 1)
 }
 
 // Default is created with a different UUID on each installation.
@@ -207,6 +283,12 @@ pub fn extract(snapshot: &WorkspaceSnapshot, sync_private: bool) -> Result<Docum
         }
     }
     for (pos, collection) in rows(&workspace["collections"]).iter().enumerate() {
+        // The UI always places the generated collection last, regardless of creation order.
+        let pos = if id(collection)? == GENERATED_ID {
+            u32::MAX as usize
+        } else {
+            pos
+        };
         let groups = rows(&collection["groups"]);
         for (container, parent, kind, index) in
             std::iter::once((collection, "", "collections", pos)).chain(
