@@ -5479,7 +5479,9 @@ onBeforeUnmount(() => {
             <div class="setting-title"><button class="setting-title-toggle" @click="collapsedSettings.variables = !collapsedSettings.variables"><ChevronRight v-if="collapsedSettings.variables" :size="16" /><ChevronDown v-else :size="16" /><div><h3>环境变量</h3><p>公开变量可由 MCP 读取，隐私变量仅在 Reqly 内使用</p></div></button></div>
             <div v-if="!collapsedSettings.variables" class="variable-tree">
               <div class="environment-manager">
-                <AppSelect v-model="settingsEnvironmentId" label="查看环境变量" title="查看环境变量" :options="environmentOptions" />
+                <AppSelect v-model="settingsEnvironmentId" label="查看环境变量" title="查看环境变量" :options="environmentOptions">
+                  <template #icon><Server class="environment-server-icon" :size="14" aria-hidden="true" /></template>
+                </AppSelect>
                 <input v-if="settingsEnvironment" v-model="settingsEnvironment.name" aria-label="环境名称" :disabled="settingsEnvironment.isDefault" />
                 <label v-if="settingsEnvironment" class="environment-color-picker" :class="{ disabled: settingsEnvironment.isDefault }" :title="settingsEnvironment.isDefault ? 'Default 背景固定为白色' : '下拉菜单背景颜色'">
                   <input v-model="settingsEnvironment.color" type="color" aria-label="下拉菜单背景颜色" :disabled="settingsEnvironment.isDefault" />

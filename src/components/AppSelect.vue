@@ -133,6 +133,7 @@ watch(target, (parent, _, onCleanup) => {
     :disabled="disabled || !items.length"
     @click="target ? close() : open()" @keydown="keydown" @blur="close"
   >
+    <slot name="icon" />
     <span :class="current?.class" :title="current?.label">{{ current?.label ?? placeholder }}</span>
     <ChevronDown :size="14" aria-hidden="true" />
   </button>
@@ -145,6 +146,7 @@ watch(target, (parent, _, onCleanup) => {
         :style="optionStyle(item)" :title="item.label"
         @pointermove="active = index" @click="select(index)"
       >
+        <slot name="icon" />
         <span :class="item.class">{{ item.label }}</span>
         <Check v-if="index === selected" :size="15" aria-hidden="true" />
       </div>
