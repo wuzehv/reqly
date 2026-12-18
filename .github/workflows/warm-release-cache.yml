@@ -1,0 +1,27 @@
+name: Warm release caches
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - src-tauri/Cargo.toml
+      - src-tauri/Cargo.lock
+      - .github/workflows/build-macos-dmg.yml
+      - .github/workflows/build-windows-msi.yml
+      - .github/workflows/warm-release-cache.yml
+
+permissions:
+  contents: read
+
+# Tag builds can restore dependencies saved on main. Warm jobs do not receive
+# signing secrets or produce installers, and skip compilation on exact hits.
+jobs:
+  macos:
+    uses: ./.github/workflows/build-macos-dmg.yml
+    with:
+      cache_only: true
+  windows:
+    uses: ./.github/workflows/build-windows-msi.yml
+    with:
+      cache_only: true

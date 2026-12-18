@@ -3,12 +3,16 @@ name: Build macOS Universal DMG
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      cache_only:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: macos-dmg-${{ github.ref }}
+  group: macos-dmg-${{ github.ref }}-${{ inputs.cache_only || false }}
   cancel-in-progress: true
 
 env:
@@ -20,15 +24,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: aarch64
-            runner: macos-15
-          - arch: x86_64
-            runner: macos-15-intel
-    runs-on: ${{ matrix.runner }}
+        arch: [aarch64, x86_64]
+    # Each slice gets its own Apple Silicon runner. Xcode's SDK supports both targets.
+    runs-on: macos-15
     timeout-minutes: 60
     env:
       TARGET: ${{ matrix.arch }}-apple-darwin
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"
 
     steps:
       - name: Checkout repository
@@ -46,6 +49,7 @@ jobs:
           targets: ${{ env.TARGET }}
 
       - name: Cache Rust build
+        id: rust-cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
@@ -54,12 +58,18 @@ jobs:
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
       - name: Install frontend dependencies
+        if: ${{ !inputs.cache_only || steps.rust-cache.outputs.cache-hit != 'true' }}
         run: npm ci --no-audit --no-fund
 
       - name: Compile app without bundling
-        run: npm run tauri -- build --target "$TARGET" --no-bundle
+        if: ${{ !inputs.cache_only || steps.rust-cache.outputs.cache-hit != 'true' }}
+        run: |
+          npm run tauri -- build --target "$TARGET" --no-bundle
+          arch="${{ matrix.arch }}"
+          lipo "src-tauri/target/$TARGET/release/reqly" -verify_arch "${arch/aarch64/arm64}"
 
       - name: Upload architecture binary
+        if: ${{ !inputs.cache_only }}
         uses: actions/upload-artifact@v4
         with:
           name: reqly-macos-bin-${{ matrix.arch }}
@@ -71,6 +81,7 @@ jobs:
 
   build-dmg:
     name: Build Universal DMG
+    if: ${{ !inputs.cache_only }}
     needs: build-binary
     runs-on: macos-15
     timeout-minutes: 20
