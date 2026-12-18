@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from "vue";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import ResponseViewer from "./components/ResponseViewer.vue";
@@ -342,6 +342,7 @@ let stopRequestDetailListener;
 let stopRequestDeletedListener;
 let stopMcpRequestListener;
 let stopArtifactProgressListener;
+let stopTrayExitListener;
 let mcpRequestQueue = Promise.resolve();
 let requestSelectionVersion = 0;
 let requestSearchTimer;
@@ -4535,6 +4536,18 @@ onMounted(async () => {
   void initializeUpdater();
   try {
     if (desktop) {
+      stopTrayExitListener = await listen("tray-exit-requested", async () => {
+        try {
+          if (updaterState.downloading) throw new Error("正在更新，请等待更新完成");
+          if (backupBusy.value || suppressWorkspaceSave) throw new Error("工作区正在更新，请稍后再退出");
+          await flushWorkspaceChanges();
+        } catch (error) {
+          showNotice(`暂未退出：${formatError(error)}`);
+          await emit("tray-exit-result", false);
+          return;
+        }
+        await emit("tray-exit-result", true);
+      });
       stopWorkspaceListener = await listen("workspace-updated", async (event) => {
         const syncVersion = ++workspaceSyncVersion;
         const selectionVersion = requestSelectionVersion;
@@ -4617,6 +4630,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  stopTrayExitListener?.();
   stopWorkspaceListener?.();
   stopRequestDetailListener?.();
   stopRequestDeletedListener?.();

@@ -19,6 +19,7 @@ desktop = [
     "tauri/wry",
     "tauri/compression",
     "tauri/common-controls-v6",
+    "tauri/tray-icon",
     "tauri/dynamic-acl",
     "tauri/x11",
     "tauri/dbus",

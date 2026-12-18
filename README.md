@@ -15,6 +15,12 @@ sudo apt update
 sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
 ```
 
+## System tray
+
+Closing the main window keeps Reqly, the capture listener and MCP running in the background. Click the tray icon to bring the window back on Windows or macOS. The tray menu also offers **显示主窗口** and **退出 Reqly**. On Linux, use the tray menu to restore the window.
+
+For a manual installation, choose **退出 Reqly** before replacing the application. The in-app updater handles exiting or restarting automatically.
+
 ## Local MCP Server
 
 Reqly starts a local, stateless MCP Streamable HTTP server with the desktop application:

@@ -23,9 +23,34 @@ const CAPTURE_LIMIT: usize = 500;
 
 #[derive(Default)]
 pub struct Manager {
-    running: Mutex<Option<Running>>,
+    running: Arc<Mutex<Option<Running>>>,
     captures: Arc<std::sync::Mutex<VecDeque<Arc<Capture>>>>,
     startup_error: Mutex<Option<String>>,
+}
+
+// The Windows updater clears Tauri resources before launching the installer and
+// calling process::exit, which skips RunEvent::Exit. Normal exits already stop
+// the listener before this guard is dropped.
+#[cfg(windows)]
+pub(crate) fn register_exit_cleanup(app: &AppHandle) {
+    use tauri::Manager as _;
+
+    struct ProxyCleanup(std::sync::Weak<Mutex<Option<Running>>>);
+    impl tauri::Resource for ProxyCleanup {}
+    impl Drop for ProxyCleanup {
+        fn drop(&mut self) {
+            if let Some(running) = self.0.upgrade()
+                && let Ok(guard) = running.try_lock()
+                && let Some(active) = guard.as_ref()
+                && let Err(error) = system_proxy::clear(active.port)
+            {
+                eprintln!("更新时清理系统代理失败：{error}");
+            }
+        }
+    }
+    let manager = app.state::<Manager>();
+    app.resources_table()
+        .add(ProxyCleanup(Arc::downgrade(&manager.running)));
 }
 
 #[derive(Clone)]

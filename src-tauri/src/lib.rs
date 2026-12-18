@@ -20,6 +20,8 @@ mod mcp;
 mod storage;
 mod sync;
 mod system_proxy;
+#[cfg(all(desktop, feature = "desktop"))]
+mod tray;
 
 static COOKIE_JAR_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
 
@@ -703,6 +705,12 @@ pub fn run() {
         .setup(|app| {
             let app_handle = app.handle().clone();
             storage::initialize(&app_handle).map_err(std::io::Error::other)?;
+            #[cfg(desktop)]
+            if let Err(error) = tray::install(&app_handle) {
+                eprintln!("创建系统托盘失败，关闭窗口将直接退出：{error}");
+            }
+            #[cfg(windows)]
+            debug_proxy::register_exit_cleanup(&app_handle);
             let manager = app.state::<mcp::McpManager>().inner().clone();
             let proxy_app = app_handle.clone();
             tauri::async_runtime::spawn(async move {
@@ -783,6 +791,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Reopen { .. }) {
+                tray::show_main(app);
+            }
             if matches!(event, tauri::RunEvent::Exit) {
                 let manager = app.state::<debug_proxy::Manager>();
                 if let Err(error) = tauri::async_runtime::block_on(debug_proxy::stop_debug_proxy(manager)) {
