@@ -50,7 +50,7 @@ const MAX_CONNECTIONS: usize = 256;
 pub(crate) const CA_DOWNLOAD_PATH: &str = "/.well-known/reqly/reqly-ca.crt";
 pub(crate) const APPLE_PROFILE_PATH: &str = "/.well-known/reqly/reqly-ca.mobileconfig";
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
     pub id: String,
@@ -183,6 +183,7 @@ fn string_error(error: impl std::fmt::Display) -> String {
 }
 
 struct Route {
+    line: usize,
     source: Url,
     target: Url,
     connect_ip: Option<IpAddr>,
@@ -235,6 +236,7 @@ impl Routes {
                     return Err(invalid("目标地址不能指向代理的监听端口"));
                 }
                 routes.push(Route {
+                    line: index + 1,
                     source,
                     target,
                     connect_ip,
@@ -251,6 +253,10 @@ impl Routes {
     }
 
     fn destination(&self, url: &Url) -> Option<(Url, Option<IpAddr>)> {
+        self.resolve(url).map(|(target, ip, _)| (target, ip))
+    }
+
+    pub(crate) fn resolve(&self, url: &Url) -> Option<(Url, Option<IpAddr>, usize)> {
         let route = self.0.iter().find(|route| {
             route.source.origin() == url.origin()
                 && strip_path_prefix(url.path(), route.source.path()).is_some()
@@ -265,7 +271,7 @@ impl Routes {
             ));
         }
         target.set_query(url.query());
-        Some((target, route.connect_ip))
+        Some((target, route.connect_ip, route.line))
     }
 
     pub fn intercepts(&self, url: &Url) -> bool {

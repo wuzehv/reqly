@@ -1,8 +1,10 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc};
+
+mod proxy;
 
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{ConnectInfo, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -84,7 +86,7 @@ impl McpManager {
         let (shutdown, shutdown_receiver) = oneshot::channel();
         let router = mcp_router(app, self.clone());
         tauri::async_runtime::spawn(async move {
-            let result = axum::serve(listener, router)
+            let result = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
                 .with_graceful_shutdown(async move {
                     let _ = shutdown_receiver.await;
                 })
@@ -176,6 +178,7 @@ async fn handle_get() -> Response {
 
 async fn handle_post(
     State(state): State<McpState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(message): Json<Value>,
 ) -> Response {
@@ -197,8 +200,17 @@ async fn handle_post(
             "instructions": "Environment workflow: before running requests in a named environment, call reqly_list_environments, select the exact returned environment ID without guessing, call reqly_switch_environment once, then call reqly_run_request without environmentId. The active environment persists for subsequent runs until explicitly switched again. Use reqly_list_environment_variables to read public variables. Private variables may be created, but their names and values are never returned and they cannot be updated through MCP. If the requested environment name is missing or ambiguous, ask the user instead of choosing an ID."
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tool_definitions() })),
-        "tools/call" => call_tool(&state, message.get("params").cloned().unwrap_or_default()).await,
+        "tools/list" => {
+            let mut tools = tool_definitions();
+            if peer.ip().is_loopback() {
+                tools.extend(proxy::definitions());
+            }
+            Ok(json!({ "tools": tools }))
+        }
+        "tools/call" => {
+            let params = message.get("params").cloned().unwrap_or_default();
+            call_tool(&state, params, peer.ip().is_loopback()).await
+        }
         _ => Err((-32601, format!("Method not found: {method}"))),
     };
 
@@ -458,7 +470,7 @@ fn tool_definitions() -> Vec<Value> {
     ]
 }
 
-async fn call_tool(state: &McpState, params: Value) -> Result<Value, (i64, String)> {
+async fn call_tool(state: &McpState, params: Value, local: bool) -> Result<Value, (i64, String)> {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let arguments = params
         .get("arguments")
@@ -495,6 +507,9 @@ async fn call_tool(state: &McpState, params: Value) -> Result<Value, (i64, Strin
         "reqly_delete_request" => delete_request(&state.app, &arguments),
         "reqly_update_request" => update_request(&state.app, &arguments),
         "reqly_run_request" => state.manager.run_request(&state.app, &arguments).await,
+        name if local && name.starts_with("reqly_proxy_") => {
+            proxy::call(&state.app, name, &arguments).await
+        }
         _ => return Err((-32602, format!("Unknown tool: {name}"))),
     };
     Ok(match result {

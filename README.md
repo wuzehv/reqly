@@ -63,6 +63,29 @@ For environment-specific runs, MCP clients are instructed to call `reqly_list_en
 
 The MCP server is accessible on the local network and does not currently require authentication. Use a trusted network and restrict access with the system firewall. Browser origins other than localhost are rejected. Saved requests run through Reqly's normal execution pipeline, including environment variables, Pre-request scripts, Post-response scripts, retries, and supported body types.
 
+### Capture proxy tools
+
+Use `http://127.0.0.1:3765/mcp` on the desktop running Reqly, adjusting the port if configured. The following tools are advertised and callable over loopback. They work with the capture page closed.
+
+| Tool | Usage |
+| --- | --- |
+| `reqly_proxy_status` | Inspect listener, active profile, system proxy state, HTTPS mode and capture count. |
+| `reqly_proxy_start` | Start listening with an optional `profileId`. Omitting the ID preserves a running listener or chooses the first valid profile, with direct mode as fallback. |
+| `reqly_proxy_stop` | Stop listening and clear the system proxy if it still points to Reqly. Captures remain in memory. |
+| `reqly_proxy_switch_profile` | Switch the running listener to `profileId`. |
+| `reqly_proxy_list_profiles` | Look up exact `profileId` values and the active ID. |
+| `reqly_proxy_get_profile` | Read a profile's name and rule text by `profileId`. |
+| `reqly_proxy_create_profile` | Save `name` and optional `rules`. Returns the new `profileId`. |
+| `reqly_proxy_update_profile` | Pass `profileId` and `name`, `rules`, or both. Rules replace the entire text. An empty string clears rules. Active changes apply immediately. |
+| `reqly_proxy_delete_profile` | Delete `profileId`. Removing the active profile leaves the listener running in direct mode. |
+| `reqly_proxy_preview_route` | Pass `url` with either `profileId` or draft `rules`. Omit both to use the active profile. Returns the matching line and target without sending a request. |
+| `reqly_proxy_list_captures` | Query the last 500 in-memory captures, newest completion first. Pass `nextCursor` as `cursor` with the same filters for the next page. |
+| `reqly_proxy_get_capture` | Pass a `captureId` from the list to read request and response details. |
+
+For example, preview `{"url":"https://api.example.test/orders/1","rules":"https://api.example.test/orders http://localhost:3000/orders"}` before saving a profile. Each rule occupies one line. Use two HTTP(S) URLs or a domain and an IP address separated by whitespace.
+
+Capture filters combine `keyword` (URL), `host`, `method`, `status`, `profileId`, `matchedOnly`, `errorsOnly`, `minDurationMs` and `since` (Unix milliseconds). `limit` defaults to 20 and accepts 1–100. Start a new query if a cursor has expired. Capture results mask common credential fields and saved private environment values. Body previews omit binary data, unsupported formats and bodies over 64 KiB.
+
 ## Mobile root certificate
 
 Start the capture listener, connect the phone and computer to the same local network, then choose **抓包 → 手机扫码**. Select the computer's address on that network if multiple addresses are listed. The QR code and copyable URL use the active listener port. The dialog also shows the SHA-256 fingerprint of the public root certificate.

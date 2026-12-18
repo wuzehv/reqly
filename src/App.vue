@@ -136,6 +136,18 @@ const mcpTools = [
   { name: "reqly_update_script_template", description: "更新 Pre Script 模板" },
   { name: "reqly_bind_script_template", description: "绑定模板和占位符" },
   { name: "reqly_run_request", description: "运行已保存的请求" },
+  { name: "reqly_proxy_status", description: "查看抓包代理状态" },
+  { name: "reqly_proxy_start", description: "启动代理监听" },
+  { name: "reqly_proxy_stop", description: "停止代理监听" },
+  { name: "reqly_proxy_switch_profile", description: "切换运行中的代理配置" },
+  { name: "reqly_proxy_list_profiles", description: "列出代理配置和当前配置" },
+  { name: "reqly_proxy_get_profile", description: "查看代理配置和转发规则" },
+  { name: "reqly_proxy_create_profile", description: "创建代理配置" },
+  { name: "reqly_proxy_update_profile", description: "修改代理配置和转发规则" },
+  { name: "reqly_proxy_delete_profile", description: "删除代理配置" },
+  { name: "reqly_proxy_preview_route", description: "预览 URL 匹配结果" },
+  { name: "reqly_proxy_list_captures", description: "筛选和分页查询抓包记录" },
+  { name: "reqly_proxy_get_capture", description: "查看脱敏的抓包详情" },
 ];
 const makeRequest = (name = "新请求", url = "") => ({
   id: uid(),
@@ -5444,7 +5456,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="setting-section" :inert="backupBusy" :class="{ collapsed: collapsedSettings.mcp }">
             <div class="setting-title">
-              <button class="setting-title-toggle" @click="collapsedSettings.mcp = !collapsedSettings.mcp"><ChevronRight v-if="collapsedSettings.mcp" :size="16" /><ChevronDown v-else :size="16" /><div><h3>MCP 服务</h3><p>允许本机 AI 客户端管理分组、创建并调用接口</p></div></button>
+              <button class="setting-title-toggle" @click="collapsedSettings.mcp = !collapsedSettings.mcp"><ChevronRight v-if="collapsedSettings.mcp" :size="16" /><ChevronDown v-else :size="16" /><div><h3>MCP 服务</h3><p>允许 AI 客户端管理和调用接口，抓包代理工具仅限本机连接</p></div></button>
               <AppSwitch v-model="workspace.mcp.enabled" label="启用 MCP 服务" hide-label :disabled="mcpRuntime.applying" @update:model-value="applyMcpConfig" />
             </div>
             <template v-if="!collapsedSettings.mcp">

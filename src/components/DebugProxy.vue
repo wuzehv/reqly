@@ -237,6 +237,9 @@ onMounted(async () => {
       captures.value = [...entries.reverse(), ...captures.value.filter(({ id }) => !ids.has(id))].slice(0, captureLimit);
     });
     await subscribe("debug-proxy-error", ({ payload }) => showError(payload));
+    await subscribe("debug-proxy-mcp-changed", () => {
+      void queueProfileWrite(refreshProxyFromMcp).catch(showError);
+    });
     await subscribe("debug-proxy-started", ({ payload }) => {
       if (!status.value) updateStatus(payload);
     });
@@ -271,8 +274,42 @@ function addProfile() {
 }
 
 async function writeProfiles(items) {
-  await invoke("save_debug_proxy_profiles", { profiles: items });
+  await invoke("save_debug_proxy_profiles", { profiles: items, expectedProfiles: savedProfiles });
   savedProfiles = items;
+}
+
+async function refreshProxyFromMcp() {
+  const saved = await invoke("load_debug_proxy");
+  if (disposed) return;
+  const incoming = saved.profiles;
+  const changed = (a, b) => !b || a.name.trim() !== b.name || a.rules !== b.rules;
+  const drafts = [];
+  for (const local of profiles.value) {
+    const before = savedProfiles.find(item => item.id === local.id);
+    if (!changed(local, before)) continue;
+    const remote = incoming.find(item => item.id === local.id);
+    if (!changed(local, remote)) continue;
+    if (before && changed(before, remote)) {
+      // A pending autosave must not overwrite an MCP edit or recreate a deleted profile.
+      cancelProfileTimer(local.id);
+      profileSaveErrors.delete(local.id);
+      const id = crypto.randomUUID();
+      drafts.push({ ...local, id, name: `${local.name}（本地草稿）` });
+      if (configProfileId.value === local.id) configProfileId.value = id;
+      showError("MCP 已修改或删除同一配置。你的编辑已保留为本地草稿，继续编辑即可保存。");
+    } else {
+      drafts.push(local);
+    }
+  }
+  savedProfiles = structuredClone(incoming);
+  profiles.value = incoming.map(item => drafts.find(d => d.id === item.id) ?? item)
+    .concat(drafts.filter(d => !incoming.some(item => item.id === d.id)));
+  if (!profile.value || (saved.status?.profileId && saved.status.profileId !== status.value?.profileId
+    && !drafts.some(item => item.id === configProfileId.value))) {
+    configProfileId.value = saved.status?.profileId || profiles.value[0]?.id || "";
+  }
+  updateStatus(saved.status);
+  await refreshSystemState();
 }
 
 function queueProfileWrite(task) {

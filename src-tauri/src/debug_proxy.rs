@@ -54,9 +54,9 @@ struct Running {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
-    profile_id: String,
-    address: String,
-    system_proxy: bool,
+    pub(crate) profile_id: String,
+    pub(crate) address: String,
+    pub(crate) system_proxy: bool,
 }
 
 impl Running {
@@ -132,6 +132,56 @@ async fn bind_proxy_port(port: u16) -> Result<TcpListener, String> {
 }
 
 impl Manager {
+    pub(crate) async fn configuration(
+        &self,
+        app: &AppHandle,
+    ) -> Result<(u16, Vec<Profile>, Option<Status>), String> {
+        let running = self.running.lock().await;
+        let (port, profiles) = storage::load_debug_proxy_settings(app)?;
+        let status = running
+            .as_ref()
+            .filter(|r| !r.task.is_finished())
+            .map(Running::status);
+        Ok((port, read_profiles(profiles)?, status))
+    }
+
+    pub(crate) fn capture_snapshot(&self) -> Result<Vec<Arc<Capture>>, String> {
+        Ok(self
+            .captures
+            .lock()
+            .map_err(|_| "抓包记录锁不可用")?
+            .iter()
+            .cloned()
+            .collect())
+    }
+
+    pub(crate) async fn switch_profile(&self, app: &AppHandle, id: &str) -> Result<Status, String> {
+        backup::ensure_no_pending_restore()?;
+        let mut running = self.running.lock().await;
+        let active = running
+            .as_mut()
+            .filter(|r| !r.task.is_finished())
+            .ok_or("请先启动抓包代理")?;
+        let (_, profile, routes) = saved_profile(app, Some(id))?;
+        active.routing.send_replace((profile.clone(), routes));
+        active.profile = profile;
+        Ok(active.status())
+    }
+
+    // Serialize read-modify-write and the live route swap with listener changes.
+    pub(crate) async fn edit_profiles<T>(
+        &self,
+        app: &AppHandle,
+        edit: impl FnOnce(&mut Vec<Profile>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut running = self.running.lock().await;
+        let (port, data) = storage::load_debug_proxy_settings(app)?;
+        let mut profiles = read_profiles(data)?;
+        let result = edit(&mut profiles)?;
+        save_profiles(app, &mut running, port, profiles)?;
+        Ok(result)
+    }
+
     pub(crate) async fn reload_profiles(&self, profiles: &Value) -> Result<(), String> {
         let profiles: Vec<Profile> =
             serde_json::from_value(profiles.clone()).map_err(|e| e.to_string())?;
@@ -304,20 +354,12 @@ pub async fn load_debug_proxy(
     app: AppHandle,
     manager: State<'_, Manager>,
 ) -> Result<Value, String> {
-    let running = manager.running.lock().await;
-    let (port, profiles) = storage::load_debug_proxy_settings(&app)?;
+    let (port, profiles, status) = manager.configuration(&app).await?;
     let captures: Vec<_> = manager
-        .captures
-        .lock()
-        .map_err(|_| "抓包记录锁不可用")?
+        .capture_snapshot()?
         .iter()
         .map(|entry| summary(entry))
         .collect();
-    let profiles = read_profiles(profiles)?;
-    let status = running
-        .as_ref()
-        .filter(|running| !running.task.is_finished())
-        .map(Running::status);
     let startup_error = if status.is_none() {
         manager.startup_error.lock().await.clone()
     } else {
@@ -404,9 +446,25 @@ pub async fn save_debug_proxy_profiles(
     app: AppHandle,
     manager: State<'_, Manager>,
     profiles: Vec<Profile>,
+    expected_profiles: Vec<Profile>,
 ) -> Result<(), String> {
-    let mut running = manager.running.lock().await;
-    let (port, _) = storage::load_debug_proxy_settings(&app)?;
+    manager
+        .edit_profiles(&app, |current| {
+            if *current != expected_profiles {
+                return Err("代理配置已在其他位置更新，请检查最新配置后重试".into());
+            }
+            *current = profiles;
+            Ok(())
+        })
+        .await
+}
+
+fn save_profiles(
+    app: &AppHandle,
+    running: &mut Option<Running>,
+    port: u16,
+    profiles: Vec<Profile>,
+) -> Result<(), String> {
     if profiles.len() > 30 {
         return Err("最多保存 30 套代理配置".into());
     }
@@ -442,14 +500,12 @@ pub async fn save_debug_proxy_profiles(
         .map(serde_json::to_value)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
+    storage::save_debug_proxy_profiles(app, port, &profiles)?;
     if let (Some(active), Some((profile, routes))) = (running.as_mut(), updated_routes) {
-        storage::save_debug_proxy_profiles(&app, port, &profiles)?;
         active.routing.send_replace((profile.clone(), routes));
         active.profile = profile;
-        Ok(())
-    } else {
-        storage::save_debug_proxy_profiles(&app, port, &profiles)
     }
+    Ok(())
 }
 
 #[tauri::command]
