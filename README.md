@@ -21,6 +21,12 @@ Closing the main window keeps Reqly, the capture listener and MCP running in the
 
 For a manual installation, choose **退出 Reqly** before replacing the application. The in-app updater handles exiting or restarting automatically.
 
+## Release notes
+
+Add short bullet points under `## 未发布` in [CHANGELOG.md](CHANGELOG.md) and commit them with the related changes. Running `npm version patch` (or `minor` / `major`) moves those notes to the new `## vX.Y.Z` section and includes the changelog and Rust version files in the version commit. With `--no-git-tag-version`, commit the changed files and tag the release yourself.
+
+The tag workflow publishes only the matching section to GitHub Releases and the updater's `latest.json`. With no matching notes, GitHub generates the release description and the updater shows the version number. **设置 → 关于与更新 → 变更日志** shows the three most recent released sections. Use plain text and bullets so the notes also read well in the desktop client.
+
 ## Local MCP Server
 
 Reqly starts a local, stateless MCP Streamable HTTP server with the desktop application:

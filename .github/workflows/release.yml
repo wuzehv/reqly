@@ -56,10 +56,12 @@ jobs:
           path: artifacts/windows
 
       - name: Generate updater manifest
+        id: manifest
         run: |
-          node <<'NODE'
-          const fs = require("node:fs");
-          const path = require("node:path");
+          node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          import path from "node:path";
+          import { changelogSections } from "./src/changelog.js";
 
           const version = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
           const expectedTag = `v${version}`;
@@ -87,9 +89,15 @@ jobs:
 
           const windowsArtifact = findOne("artifacts/windows", ".exe");
           const macArtifact = findOne("artifacts/macos", ".app.tar.gz");
+          const sections = changelogSections(fs.readFileSync("CHANGELOG.md", "utf8"));
+          const notes = sections.find(section => section.title === expectedTag)?.notes;
+          if (notes) {
+            fs.writeFileSync("release-notes.md", `${notes}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, "notes_path=release-notes.md\n");
+          }
           const manifest = {
             version,
-            notes: `Reqly ${version}`,
+            notes: notes || `Reqly ${version}`,
             pub_date: new Date().toISOString(),
             platforms: {
               "windows-x86_64": {
@@ -113,7 +121,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: Reqly ${{ github.ref_name }}
-          generate_release_notes: true
+          body_path: ${{ steps.manifest.outputs.notes_path }}
+          generate_release_notes: ${{ !steps.manifest.outputs.notes_path }}
           files: |
             artifacts/macos/*.dmg
             artifacts/macos/*.app.tar.gz

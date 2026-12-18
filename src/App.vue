@@ -5,6 +5,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import changelog from "../CHANGELOG.md?raw";
+import { changelogSections } from "./changelog.js";
 import ResponseViewer from "./components/ResponseViewer.vue";
 import RequestPane from "./components/RequestPane.vue";
 import RequestWorkbench from "./components/RequestWorkbench.vue";
@@ -280,6 +282,9 @@ const debugProxyWorkspace = ref(false);
 const debugProxyMounted = ref(false);
 const debugProxyRef = ref(null);
 const appVersion = ref("");
+const releaseHistory = changelogSections(changelog)
+  .filter(entry => /^v\d+\.\d+\.\d+/.test(entry.title) && entry.notes)
+  .slice(0, 3);
 const updaterState = reactive({
   checking: false,
   available: false,
@@ -5625,6 +5630,13 @@ onBeforeUnmount(() => {
                   <div v-else class="about-update-done">下载完成，正在重启…</div>
                 </div>
                 <div v-if="updaterState.error" class="mcp-setting-error">{{ updaterState.error }}</div>
+                <details v-if="releaseHistory.length" class="about-changelog">
+                  <summary><ChevronRight :size="14" aria-hidden="true" />变更日志</summary>
+                  <div v-for="entry in releaseHistory" :key="entry.title" class="about-release">
+                    <strong>{{ entry.title }}</strong>
+                    <p class="about-update-notes">{{ entry.notes }}</p>
+                  </div>
+                </details>
               </div>
             </template>
           </div>

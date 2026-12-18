@@ -1207,7 +1207,15 @@ input[type="checkbox"] { width: 13px; height: 13px; margin: 0 0 0 5px; accent-co
 
 .about-section { display: flex; flex-direction: column; gap: 10px; }
 .about-update-details { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 2px 10px 0 15px; }
-.about-update-notes { font-size: 12px; color: var(--muted); line-height: 1.5; margin: 0; white-space: pre-wrap; }
+.about-update-notes { font-size: 12px; color: var(--muted); line-height: 1.5; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.about-changelog { font-size: 12px; color: var(--text); }
+.about-changelog summary { display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; padding: 4px 0; }
+.about-changelog summary::-webkit-details-marker { display: none; }
+.about-changelog summary:hover { color: var(--accent); }
+.about-changelog summary:focus-visible { outline: 1px solid var(--accent); }
+.about-changelog[open] summary svg { transform: rotate(90deg); }
+.about-release { display: grid; gap: 4px; margin-top: 8px; border-top: 1px solid var(--line-soft); padding-top: 8px; padding-inline-start: 6px; }
+.about-release .about-update-notes { padding-inline-start: 8px; }
 .about-progress { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
 .about-progress-track { width: 200px; max-width: 100%; height: 4px; overflow: hidden; border-radius: 2px; background: var(--line-soft); }
 .about-progress-bar { height: 100%; border-radius: inherit; background: var(--accent, #d65f35); transition: width 0.2s ease; }
